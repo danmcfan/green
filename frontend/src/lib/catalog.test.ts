@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import {
   type Catalog,
   type LayerMaps,
+  nextDate,
   pickMap,
   readCatalog,
   tileUrl,
@@ -111,3 +112,21 @@ function mapsOf(catalog: Catalog, layer: string): LayerMaps {
   if (!maps) throw new Error(`No maps for ${layer}`)
   return maps
 }
+
+describe("playback", () => {
+  test("skips missing months and wraps from the last file to the first", () => {
+    const data = mapsOf(
+      readCatalog(["ndvi__2011-11.pmtiles", "ndvi__2012-01.pmtiles"]),
+      "ndvi"
+    )
+    expect(nextDate(data, "2011-11")).toEqual({ year: 2012, month: 1 })
+    expect(nextDate(data, "2012-01")).toEqual({ year: 2011, month: 11 })
+  })
+  test("visits only published years for yearly maps", () => {
+    const data = mapsOf(
+      readCatalog(["crop__2011.pmtiles", "crop__2013.pmtiles"]),
+      "crop"
+    )
+    expect(nextDate(data, "2011")).toEqual({ year: 2013, month: 1 })
+  })
+})

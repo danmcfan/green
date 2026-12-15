@@ -1,20 +1,11 @@
-import { PanelRight } from "lucide-react"
-import { useEffect, useState } from "react"
+import { ArrowUpRight, LoaderCircle } from "lucide-react"
+import { lazy, Suspense, useEffect, useState } from "react"
 import { z } from "zod"
-import Controls from "@/components/controls"
-import Legend from "@/components/legend"
-import MapView from "@/components/map"
+import { LayersControl, Timeline } from "@/components/controls"
+import Guide from "@/components/guide"
+import Method, { REPO } from "@/components/method"
 import ModeToggle from "@/components/mode-toggle"
-import { Button } from "@/components/ui/button"
-import { Separator } from "@/components/ui/separator"
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
-} from "@/components/ui/sheet"
+import { archiveFor } from "@/lib/archives"
 import {
   type Catalog,
   pickMap,
@@ -22,112 +13,122 @@ import {
   tileUrl,
   type When,
 } from "@/lib/catalog"
-import { layerOf } from "@/lib/layers"
+import { layerOf, layers } from "@/lib/layers"
+import { guideFor } from "@/lib/guide"
 
+const MapView = lazy(async () => import("@/components/map"))
 const SITE = new URL(import.meta.env.BASE_URL, window.location.href).href
-// July: most of the country is near its greenest.
-const DEFAULT_MONTH = 7
+const DEFAULT = "observed_ndvi"
+const initialCatalog = loadCatalog()
 
 export default function App() {
   const [catalog, setCatalog] = useState<Catalog | null>(null)
-  const [layerId, setLayerId] = useState("observed_ndvi")
-  const [chosen, setChosen] = useState<When | null>(null)
-
+  const [layerId, setLayerId] = useState(DEFAULT)
+  const [when, setWhen] = useState<When>({ year: 0, month: 7 })
+  const [loaded, setLoaded] = useState<string | null>(null)
   useEffect(() => {
-    void loadCatalog().then(setCatalog)
+    void initialCatalog.then((data) => {
+      setCatalog(data)
+      const first = data.has(DEFAULT)
+        ? DEFAULT
+        : layers.find((l) => data.has(l.id))?.id
+      if (first !== undefined) setLayerId(first)
+      setWhen({
+        year: Math.max(0, ...[...data.values()].flatMap((m) => m.years)),
+        month: 7,
+      })
+    })
   }, [])
 
   const layer = layerOf(layerId)
-  const when = chosen ?? latest(catalog)
   const maps = catalog?.get(layerId)
-  const picked = maps && when ? pickMap(maps, when) : null
+  const picked = maps ? pickMap(maps, when) : null
   const url = picked ? tileUrl(SITE, layerId, picked.name) : null
-  const setWhen = (change: Partial<When>) =>
-    when && setChosen({ ...when, ...change })
-
-  const heading = (
-    <div>
-      <h1 className="font-heading text-lg font-semibold">Green</h1>
-      <p className="text-sm text-muted-foreground">
-        How green the land is, and how green soil and climate predict it should
-        be.
-      </p>
-    </div>
-  )
-  const title = (
-    <p className="text-sm font-medium">
-      {layer.name}
-      {picked?.year !== undefined && (
-        <span className="text-muted-foreground"> · {picked.name}</span>
-      )}
-    </p>
-  )
-  const controls = catalog && (
-    <Controls
-      catalog={catalog}
-      layer={layer}
-      picked={picked}
-      setLayer={setLayerId}
-      setWhen={setWhen}
-    />
-  )
-  const empty = catalog?.size === 0 && (
-    <p className="text-sm text-muted-foreground">
-      No maps found. Run the pipeline and <code>task tiles:local</code>, or
-      publish a Release.
-    </p>
-  )
+  useEffect(() => {
+    if (url !== null)
+      void archiveFor(url)
+        .getHeader()
+        .catch(() => {
+          /* MapView reports archive errors. */
+        })
+  }, [url])
+  const empty = catalog !== null && !maps
 
   return (
-    <div className="relative h-dvh w-full overflow-hidden">
-      <main className="absolute inset-0">
-        <MapView url={url} />
-      </main>
-
-      <header className="absolute inset-x-3 top-3 flex items-center gap-3 rounded-2xl glass p-3 lg:hidden">
-        <Sheet>
-          <SheetTrigger render={<Button size="icon" variant="ghost" />}>
-            <PanelRight />
-            <span className="sr-only">Layers</span>
-          </SheetTrigger>
-          <SheetContent side="top">
-            <div className="flex flex-col gap-4 p-4 pb-8">
-              <SheetHeader className="p-0">
-                <SheetTitle>Green</SheetTitle>
-                <SheetDescription>Choose a layer and a time.</SheetDescription>
-              </SheetHeader>
-              {empty}
-              {controls}
-            </div>
-          </SheetContent>
-        </Sheet>
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          {title}
-          <Legend layer={layer} />
+    <div className="atlas">
+      <header className="masthead">
+        <div className="brand">
+          <img
+            width="40"
+            height="40"
+            alt=""
+            src={import.meta.env.BASE_URL + "favicon.svg"}
+          />
+          Oh Green World
         </div>
-        <ModeToggle />
+        <span className="subtitle">Vegetation atlas</span>
+        <nav aria-label="About Oh Green World">
+          <Method />
+          <a href={REPO} target="_blank" rel="noreferrer">
+            GitHub <ArrowUpRight />
+          </a>
+          <ModeToggle />
+        </nav>
       </header>
-
-      {/* The panel is as tall as its contents, up to the attribution line under it. */}
-      <div className="pointer-events-none absolute top-4 right-4 bottom-10 hidden w-96 flex-col lg:flex">
-        <aside className="pointer-events-auto flex max-h-full flex-col gap-4 overflow-y-auto rounded-2xl glass p-5">
-          <div className="flex items-start gap-2">
-            <div className="flex-1">{heading}</div>
-            <ModeToggle />
-          </div>
-          <Separator />
-          {title}
-          <Legend layer={layer} />
-          <Separator />
-          {empty}
-          {controls}
-        </aside>
-      </div>
+      <main className="workspace">
+        <Guide layer={layer} catalog={catalog} setLayer={setLayerId} />
+        <section className="map-stage" aria-label="Vegetation map">
+          <Suspense>
+            <MapView url={url} onLoaded={setLoaded} layer={layer} />
+          </Suspense>
+          {empty ? (
+            <div role="status" className="notice">
+              <strong>No maps available</strong>
+              <p>
+                Check your connection and reload. For a local run, stage the
+                maps with <code>task tiles:local</code>.
+              </p>
+              <button type="button" onClick={() => window.location.reload()}>
+                Retry
+              </button>
+            </div>
+          ) : (
+            <>
+              {catalog && (
+                <LayersControl
+                  catalog={catalog}
+                  layer={layer}
+                  setLayer={setLayerId}
+                />
+              )}
+              <div className="map-footer">
+                <div className="source">
+                  {(url === null || loaded !== url) && (
+                    <LoaderCircle
+                      aria-label="Loading map"
+                      className="motion-safe:animate-spin"
+                    />
+                  )}
+                  {guideFor(layer).source}
+                </div>
+                {maps && picked && (
+                  <Timeline
+                    key={layer.id}
+                    maps={maps}
+                    picked={picked}
+                    setWhen={setWhen}
+                    ready={loaded === url}
+                  />
+                )}
+              </div>
+            </>
+          )}
+        </section>
+      </main>
     </div>
   )
 }
 
-/** The published maps, or an empty catalog if the index is missing or unreadable. */
 async function loadCatalog(): Promise<Catalog> {
   try {
     const response = await fetch(`${SITE}tiles/index.json`)
@@ -136,12 +137,4 @@ async function loadCatalog(): Promise<Catalog> {
   } catch {
     return readCatalog([])
   }
-}
-
-/** The latest year with any map, in DEFAULT_MONTH; null until the catalog is loaded or if empty. */
-function latest(catalog: Catalog | null): When | null {
-  const years = [...(catalog?.values() ?? [])].flatMap((maps) => maps.years)
-  return years.length
-    ? { year: Math.max(...years), month: DEFAULT_MONTH }
-    : null
 }

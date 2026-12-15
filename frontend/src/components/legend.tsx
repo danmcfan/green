@@ -21,18 +21,26 @@ export default function Legend({ layer }: { layer: LayerDefinition }) {
   }
 
   const [min, max] = layer.range
+  const greenness =
+    layer.id === "observed_ndvi" || layer.id === "predicted_ndvi"
   return (
-    <div className="flex flex-col gap-1">
+    <div className="legend">
       <div
-        className="h-4 w-full rounded-md border bg-(image:--ramp)"
+        className="h-2 w-full rounded-full bg-(image:--ramp)"
         style={{
           "--ramp": `linear-gradient(to right, ${layer.colors.join(", ")})`,
         }}
       />
       <div className="flex justify-between text-xs text-muted-foreground tabular-nums">
-        <span>{number.format(min)}</span>
+        <span>
+          {greenness && "Sparse · "}
+          {number.format(min)}
+        </span>
         <span>{layer.units}</span>
-        <span>{number.format(max)}</span>
+        <span>
+          {number.format(max)}
+          {greenness && " · Dense"}
+        </span>
       </div>
     </div>
   )

@@ -1,28 +1,30 @@
-# Green
+# Oh Green World
 
-**Where is the land greener than its soil and weather would suggest?** Green compares satellite measurements of vegetation with predictions from a model trained on natural land.
+**Where is the land greener than its soil and weather would suggest?** Oh Green World compares satellite measurements of vegetation with predictions from a model trained on natural land.
 
 **[Explore the map →](https://green.dannyobrien.dev/)** · Contiguous US · 4 km grid · 72 months (2008–2013) · 24 layers
 
 <a href="https://green.dannyobrien.dev/">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/map.png">
-    <img src="docs/images/demo.gif" alt="Spring turns to summer on the 2013 US vegetation map. The view switches from Observed NDVI to Predicted NDVI, then zooms in on the Crop effect across the Great Plains.">
+    <img src="docs/images/demo.gif" alt="The US greens up from March to July 2013. The guide switches to rainfall, predicted greenness, the Crop effect and the model’s error near farms.">
   </picture>
 </a>
 
-**Try July 2013.** Choose **Crops → Crop effect** and follow the Great Plains south. Blue patches in eastern South Dakota show farm land greener than predicted. Red patches in central Kansas show the opposite.
+**Try July 2013.** Follow the five steps beside the map or open the **Observed NDVI** menu and choose **Crop effect**. Trace the Great Plains south. Blue patches in eastern South Dakota show farm land greener than predicted. Red patches in central Kansas show the opposite.
 
 ## Reading the map
 
-The normalized difference vegetation index (NDVI) measures greenness from satellite imagery. Green subtracts **Predicted NDVI** from **Observed NDVI** for the same place and month.
+The normalized difference vegetation index (NDVI) measures greenness from satellite imagery. The map subtracts **Predicted NDVI** from **Observed NDVI** for the same place and month.
 
 | Where | Map layer | What the difference tells you |
 | --- | --- | --- |
 | Natural land | **NDVI residual** | Where the model underestimates or overestimates greenness. |
 | Farm land | **Crop effect** | How much greener or browner the land is than the model expects under natural vegetation. |
 
-The Crop effect alone can't establish what farming caused. Select **Show that error** to check the model's accuracy on nearby natural land. Differences smaller than that error are hard to interpret.
+The Crop effect alone can't establish what farming caused. Select **Check the error** to check the model's accuracy on nearby natural land. Differences smaller than that error are hard to interpret.
+
+Press **Play** to follow the seasons. Select a point to read its approximate value from the most detailed tile. A blank cell means the layer has no value there.
 
 ## How it works
 
@@ -33,6 +35,10 @@ The Crop effect alone can't establish what farming caused. Select **Show that er
 ### Can the model spot an unusually green July?
 
 A [separate experiment](docs/research/departure-skill.md) used 18.4 million monthly observations on natural land. It compared each July with the average July at the same place in the other five years. Across all twelve months, the model explained **about 12%** of the year-to-year variation. Most of what makes a particular year unusual remains unexplained.
+
+### Would more trees help?
+
+A [small capacity test](docs/research/model-capacity.md) held out 2013 and whole groups of places. On a fixed sample of 182,016 rows, tripling the tree limit reduced prediction error by **1.6%**. The published maps still use the 100-tree model.
 
 ## Run locally
 

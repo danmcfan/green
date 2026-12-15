@@ -1,199 +1,135 @@
-import { CloudRain, Leaf, Shovel, Wheat } from "lucide-react"
-import { useId } from "react"
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { ChevronDown, Layers, Pause, Play } from "lucide-react"
+import { useEffect, useState } from "react"
+import Legend from "./legend"
 import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
-import { Slider } from "@/components/ui/slider"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import type { Catalog, Picked, When } from "@/lib/catalog"
-import {
-  GROUPS,
-  type GroupId,
-  groupOf,
-  type LayerDefinition,
-  layers,
-} from "@/lib/layers"
-
-const ICONS: Record<GroupId, typeof Leaf> = {
-  soil: Shovel,
-  climate: CloudRain,
-  ndvi: Leaf,
-  crops: Wheat,
-}
+  type Catalog,
+  type LayerMaps,
+  type Picked,
+  type When,
+  nextDate,
+} from "@/lib/catalog"
+import { GROUPS, groupOf, type LayerDefinition, layers } from "@/lib/layers"
 
 const MONTHS = Array.from({ length: 12 }, (_, i) =>
   new Date(2000, i).toLocaleString("en-US", { month: "long" })
 )
 
-export default function Controls({
+export function LayersControl({
   catalog,
   layer,
-  picked,
   setLayer,
-  setWhen,
 }: {
   catalog: Catalog
   layer: LayerDefinition
-  picked: Picked | null
   setLayer: (id: string) => void
-  setWhen: (change: Partial<When>) => void
 }) {
-  const group = groupOf(layer)
-  const inGroup = layers.filter((l) => groupOf(l) === group)
-  const maps = catalog.get(layer.id)
-  const years = maps?.years ?? []
-  const year = picked?.year
-  const month = picked?.month
-  const fieldId = useId()
-
   return (
-    <FieldGroup>
-      <Tabs
-        value={group}
-        onValueChange={(value) => {
-          const choices = layers.filter((l) => groupOf(l) === value)
-          const choice = choices.find((l) => catalog.has(l.id)) ?? choices[0]
-          if (choice) setLayer(choice.id)
-        }}
-      >
-        <TabsList className="grid w-full grid-cols-4">
-          {GROUPS.map(({ id, label }) => {
-            const Icon = ICONS[id]
-            return (
-              <TabsTrigger key={id} value={id}>
-                <Icon data-icon="inline-start" />
-                {label}
-              </TabsTrigger>
-            )
-          })}
-        </TabsList>
-      </Tabs>
-
-      <Field>
-        <FieldLabel htmlFor={`${fieldId}-layer`}>Layer</FieldLabel>
-        <Select
+    <div className="layer-control">
+      <label className="picker">
+        <Layers aria-hidden="true" />
+        <span>{layer.name}</span>
+        <ChevronDown aria-hidden="true" />
+        <select
+          aria-label="Map layer"
           value={layer.id}
-          onValueChange={(value) => {
-            if (value !== null) setLayer(value)
-          }}
-          items={inGroup.map((l) => ({ value: l.id, label: l.name }))}
+          onChange={(event) => setLayer(event.target.value)}
         >
-          <SelectTrigger id={`${fieldId}-layer`} className="w-full">
-            <SelectValue />
-          </SelectTrigger>
-          {/* Below the trigger, not over the fields under it. */}
-          <SelectContent alignItemWithTrigger={false}>
-            <SelectGroup>
-              {inGroup.map((l) => (
-                <SelectItem
-                  key={l.id}
-                  value={l.id}
-                  disabled={!catalog.has(l.id)}
-                >
-                  {l.name}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
-      </Field>
-
-      {year !== undefined && (
-        <Field>
-          <div className="flex justify-between">
-            <FieldLabel id={`${fieldId}-year`}>Year</FieldLabel>
-            <span className="text-sm tabular-nums">{year}</span>
-          </div>
-          {years.length > 1 && (
-            <Slider
-              aria-labelledby={`${fieldId}-year`}
-              min={years[0]}
-              max={years.at(-1)}
-              value={[year]}
-              // Keep the month on screen, so both sliders move from what the map shows.
-              onValueChange={(value) =>
-                setWhen({
-                  year: first(value, year),
-                  ...(month !== undefined && { month }),
-                })
-              }
-            />
-          )}
-        </Field>
-      )}
-
-      {year !== undefined && month !== undefined && (
-        <Field>
-          <div className="flex justify-between">
-            <FieldLabel id={`${fieldId}-month`}>Month</FieldLabel>
-            <span className="text-sm">{MONTHS[month - 1]}</span>
-          </div>
-          <Slider
-            aria-labelledby={`${fieldId}-month`}
-            min={1}
-            max={12}
-            value={[month]}
-            onValueChange={(value) =>
-              setWhen({ year, month: first(value, month) })
-            }
-          />
-        </Field>
-      )}
-
-      {layer.id === "crop_effect" && (
-        <p className="text-sm text-muted-foreground">
-          The Crop effect only means something where it is larger than the
-          model&apos;s error on natural land nearby.{" "}
-          <LayerLink onClick={() => setLayer("crop_effect_error")}>
-            Show that error
-          </LayerLink>
-        </p>
-      )}
-      {layer.id === "crop_effect_error" && (
-        <p className="text-sm text-muted-foreground">
-          How wrong Predicted NDVI is on natural land next to farm land, in each
-          spatial block over every month: the largest error on places, years, or
-          both that the model did not see. A Crop effect smaller than this
-          cannot be told apart from model error.{" "}
-          <LayerLink onClick={() => setLayer("crop_effect")}>
-            Show the Crop effect
-          </LayerLink>
-        </p>
-      )}
-
-      {!maps && (
-        <p className="text-sm text-muted-foreground">
-          No maps have been published for this layer.
-        </p>
-      )}
-    </FieldGroup>
+          {GROUPS.map(({ id, label }) => (
+            <optgroup key={id} label={label}>
+              {layers
+                .filter((l) => groupOf(l) === id)
+                .map((l) => (
+                  <option key={l.id} value={l.id} disabled={!catalog.has(l.id)}>
+                    {l.name}
+                  </option>
+                ))}
+            </optgroup>
+          ))}
+        </select>
+      </label>
+      <Legend layer={layer} />
+    </div>
   )
 }
 
-function LayerLink({
-  onClick,
-  children,
+export function Timeline({
+  maps,
+  picked,
+  setWhen,
+  ready,
 }: {
-  onClick: () => void
-  children: string
+  maps: LayerMaps
+  picked: Picked
+  setWhen: (change: When) => void
+  ready: boolean
 }) {
-  return (
-    <button
-      type="button"
-      className="text-foreground underline underline-offset-4"
-      onClick={onClick}
-    >
-      {children}
-    </button>
-  )
-}
+  const [playing, setPlaying] = useState(false)
+  const { year, month } = picked
+  useEffect(() => {
+    if (!playing || !ready) return
+    const timer = window.setTimeout(() => {
+      setWhen(nextDate(maps, picked.name))
+    }, 950)
+    return () => window.clearTimeout(timer)
+  }, [playing, ready, maps, picked.name, setWhen])
+  if (year === undefined) return null
 
-function first(value: number | readonly number[], current: number): number {
-  return typeof value === "number" ? value : (value[0] ?? current)
+  return (
+    <div className="timeline">
+      {maps.names.length > 1 && (
+        <button
+          type="button"
+          className="play"
+          aria-label={playing ? "Pause playback" : "Play months"}
+          onClick={() => setPlaying(!playing)}
+        >
+          {playing ? <Pause /> : <Play />}
+        </button>
+      )}
+      <label className="picker date">
+        <span>
+          {month !== undefined && MONTHS[month - 1]?.slice(0, 3)} {year}
+        </span>
+        <ChevronDown aria-hidden="true" />
+        <select
+          aria-label="Year"
+          value={year}
+          onChange={(event) => {
+            setPlaying(false)
+            setWhen({ year: Number(event.target.value), month: month ?? 1 })
+          }}
+        >
+          {maps.years.map((y) => (
+            <option key={y}>{y}</option>
+          ))}
+        </select>
+      </label>
+      {month !== undefined && (
+        <div className="months">
+          {MONTHS.map((name, i) => (
+            <button
+              type="button"
+              key={name}
+              aria-label={name}
+              aria-pressed={i + 1 === month}
+              disabled={
+                !maps.names.includes(
+                  `${String(year)}-${String(i + 1).padStart(2, "0")}`
+                )
+              }
+              onClick={() => {
+                setPlaying(false)
+                setWhen({ year, month: i + 1 })
+              }}
+            >
+              <span>
+                {name[0]}
+                <span>{name.slice(1, 3)}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }

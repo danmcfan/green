@@ -20,7 +20,9 @@ export function readCatalog(files: string[]): Catalog {
   for (const file of files) {
     const [, layer, map] = FILE.exec(file) ?? []
     if (layer === undefined || map === undefined) continue
-    names.set(layer, [...(names.get(layer) ?? []), map])
+    const group = names.get(layer)
+    if (group) group.push(map)
+    else names.set(layer, [map])
   }
 
   const catalog: Catalog = new Map()
@@ -57,6 +59,8 @@ export function pickMap(maps: LayerMaps, when: When): Picked | null {
     const year = nearest(maps.years, (y) => Math.abs(y - when.year))
     return { name: String(year), year }
   }
+  const exact = `${String(when.year)}-${String(when.month).padStart(2, "0")}`
+  if (maps.names.includes(exact)) return { name: exact, ...when }
   const months = (w: When) => w.year * 12 + w.month - 1
   const name = nearest(maps.names, (map) =>
     Math.abs(months(monthOf(map)) - months(when))
@@ -77,4 +81,11 @@ function nearest<T>(items: T[], distance: (item: T) => number): T {
 /** PMTiles URL for one map; `site` is the absolute URL of the site root, ending in /. */
 export function tileUrl(site: string, layerId: string, map: string): string {
   return `pmtiles://${site}tiles/${layerId}__${map}.pmtiles`
+}
+
+/** Advance through actual files, skipping gaps and wrapping at the end of the series. */
+export function nextDate(maps: LayerMaps, current: string): When {
+  const name =
+    maps.names[maps.names.indexOf(current) + 1] ?? maps.names[0] ?? current
+  return maps.monthly ? monthOf(name) : { year: Number(name), month: 1 }
 }

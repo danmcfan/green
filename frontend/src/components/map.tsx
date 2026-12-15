@@ -1,161 +1,278 @@
 import "maplibre-gl/dist/maplibre-gl.css"
-import { LocateFixed, Minus, Plus } from "lucide-react"
+import { LocateFixed, Maximize, Minus, Plus } from "lucide-react"
 import * as maplibregl from "maplibre-gl"
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url"
-import { PMTiles, Protocol } from "pmtiles"
 import { useEffect, useRef, useState } from "react"
 import { useTheme } from "@/components/theme-provider"
-import { Button } from "@/components/ui/button"
-import { ButtonGroup } from "@/components/ui/button-group"
-import { Skeleton } from "@/components/ui/skeleton"
+import { archiveFor, protocol } from "@/lib/archives"
+import type { LayerDefinition } from "@/lib/layers"
 import { type Region, regionOutline } from "@/lib/region"
+import { sample } from "@/lib/sample"
 
-// MapLibre finds its worker next to its own module, which Vite moves; point it at the file.
 maplibregl.setWorkerUrl(workerUrl)
-const protocol = new Protocol()
 maplibregl.addProtocol("pmtiles", protocol.tile)
 
-const CONUS_BOUNDS: [number, number, number, number] = [-125, 24, -66.5, 49.5]
-const SOURCE = "layer"
-const OUTLINE = "region-outline"
+const SOURCE = "vegetation"
 const BASEMAPS = {
   light: "https://tiles.openfreemap.org/styles/positron",
   dark: "https://tiles.openfreemap.org/styles/dark",
 }
-// The theme's foreground; MapLibre paints with literal colors, not CSS variables.
-const OUTLINE_COLORS = { light: "#171717", dark: "#fafafa" }
 
-/** The basemap with one raster PMTiles map drawn under its labels; `url` is a pmtiles:// URL. */
-export default function MapView({ url }: { url: string | null }) {
+function fit(map: maplibregl.Map, region: Region, duration = 0) {
+  const { clientWidth: w, clientHeight: h } = map.getContainer()
+  const small = w < 600
+  const top = Math.min(h * 0.24, small ? 88 : 115)
+  const bottom = Math.min(h * 0.25, small ? 90 : 125)
+  const side = Math.min(w * 0.06, 60)
+  map.fitBounds([region.minLon, region.minLat, region.maxLon, region.maxLat], {
+    padding: { top, bottom, left: side, right: side },
+    duration,
+  })
+}
+
+type ReadyMap = { map: maplibregl.Map; theme: "light" | "dark" }
+
+export default function MapView({
+  url,
+  layer,
+  onLoaded,
+}: {
+  url: string | null
+  layer: LayerDefinition
+  onLoaded: (url: string | null) => void
+}) {
   const container = useRef<HTMLDivElement>(null)
-  const [map, setMap] = useState<maplibregl.Map | null>(null)
-  const [region, setRegion] = useState<Region | null>(null)
-  const fitted = useRef(false)
   const { resolved } = useTheme()
-  // The theme whose basemap the map shows, or is loading.
-  const shown = useRef(resolved)
-  // True between setStyle and style.load, when layers cannot be added.
-  const switching = useRef(false)
-  // Bumped each time a new basemap finishes loading, which drops the raster layer.
-  const [styles, setStyles] = useState(0)
+  const [ready, setReady] = useState<ReadyMap | null>(null)
+  const [failed, setFailed] = useState<string | null>(null)
+  const region = useRef<Region | null>(null)
+  const theme = useRef(resolved)
+  const styleLoading = useRef(true)
+  const autoFit = useRef(true)
+  const map = ready?.theme === resolved ? ready.map : null
 
   useEffect(() => {
-    if (!map || shown.current === resolved) return
-    shown.current = resolved
-    switching.current = true
-    map.once("style.load", () => {
-      switching.current = false
-      setStyles((n) => n + 1)
-    })
-    map.setStyle(BASEMAPS[resolved])
-  }, [map, resolved])
+    if (!ready || theme.current === resolved) return
+    styleLoading.current = true
+    theme.current = resolved
+    ready.map.setStyle(BASEMAPS[resolved], { diff: false })
+  }, [ready, resolved])
 
-  // Declared before the effect that creates the map, so its cleanup runs before map.remove().
   useEffect(() => {
-    if (!map || switching.current || url === null) return
-    // Under the Region's outline if it is drawn, else under the basemap's labels.
-    const above = map.getLayer(OUTLINE) ? OUTLINE : firstLabelLayer(map)
-    map.addSource(SOURCE, { type: "raster", url, tileSize: 256 })
-    map.addLayer(
-      {
-        id: SOURCE,
-        type: "raster",
-        source: SOURCE,
-        paint: { "raster-opacity": 0.8, "raster-resampling": "nearest" },
-      },
-      above
-    )
+    if (!map || url === null) return
     let live = true
-    // Pipeline output can cover a small Region, so show the first map's Region once.
-    if (!fitted.current) {
-      const archive = new PMTiles(url.slice("pmtiles://".length))
-      protocol.add(archive)
-      void archive.getHeader().then((h) => {
-        // A cleanup before the header arrived leaves the fit to the next map.
-        if (!live) return
-        fitted.current = true
-        setRegion(h)
-        map.fitBounds([h.minLon, h.minLat, h.maxLon, h.maxLat], {
-          padding: 40,
-          duration: 0,
-        })
-      })
+    const archive = archiveFor(url)
+    let errorSeen = false
+    const check = () => {
+      if (map.getSource(SOURCE) && map.isSourceLoaded(SOURCE)) {
+        map.off("render", check)
+        if (!errorSeen) {
+          setFailed(null)
+          onLoaded(url)
+        }
+      }
     }
+    const failed = () => {
+      if (!live) return
+      errorSeen = true
+      onLoaded(null)
+      setFailed(url)
+    }
+    const error = (event: maplibregl.ErrorEvent) => {
+      if ("sourceId" in event && event.sourceId === SOURCE) failed()
+    }
+    map.on("error", error)
+    void archive
+      .getHeader()
+      .then((h) => {
+        if (!live) return
+        if (!region.current) {
+          region.current = h
+          fit(map, h)
+        }
+        const source = map.getSource<maplibregl.RasterTileSource>(SOURCE)
+        if (source) {
+          source.setUrl(url)
+        } else {
+          const label = map
+            .getStyle()
+            .layers.find((l) => l.type === "symbol")?.id
+          map.addSource(SOURCE, { type: "raster", url, tileSize: 256 })
+          map.addLayer(
+            {
+              id: SOURCE,
+              type: "raster",
+              source: SOURCE,
+              paint: {
+                "raster-opacity": 0.92,
+                "raster-resampling": "nearest",
+                "raster-fade-duration": 0,
+              },
+            },
+            label
+          )
+          // A small study area can have sparse coverage. Show its edges explicitly.
+          if (h.maxLon - h.minLon < 30) {
+            map.addLayer(
+              {
+                id: "study-area",
+                type: "line",
+                source: { type: "geojson", data: regionOutline(h) },
+                paint: {
+                  "line-color": resolved === "dark" ? "#fafafa" : "#16392f",
+                  "line-opacity": 0.55,
+                  "line-width": 1.5,
+                  "line-dasharray": [2, 2],
+                },
+              },
+              label
+            )
+          }
+        }
+        map.on("render", check)
+      })
+      .catch(failed)
     return () => {
       live = false
-      // A basemap change has already removed them.
-      if (map.getLayer(SOURCE)) map.removeLayer(SOURCE)
-      if (map.getSource(SOURCE)) map.removeSource(SOURCE)
+      map.off("error", error)
+      map.off("render", check)
     }
-  }, [map, url, styles])
+  }, [map, url, resolved, onLoaded])
 
   useEffect(() => {
-    if (!map || switching.current || !region) return
-    map.addSource(OUTLINE, { type: "geojson", data: regionOutline(region) })
-    map.addLayer(
-      {
-        id: OUTLINE,
-        type: "line",
-        source: OUTLINE,
-        paint: {
-          "line-color": OUTLINE_COLORS[shown.current],
-          "line-opacity": 0.6,
-          "line-width": 1.5,
-          "line-dasharray": [2, 2],
-        },
-      },
-      firstLabelLayer(map)
-    )
-    return () => {
-      if (map.getLayer(OUTLINE)) map.removeLayer(OUTLINE)
-      if (map.getSource(OUTLINE)) map.removeSource(OUTLINE)
+    if (!map || url === null) return
+    const popup = new maplibregl.Popup({ offset: 0, maxWidth: "235px" })
+    let request: AbortController | undefined
+    function inspect({ lngLat }: maplibregl.MapMouseEvent) {
+      if (!map || url === null) return
+      request?.abort()
+      request = new AbortController()
+      const { signal } = request
+      const { lng, lat } = lngLat.wrap()
+      const content = document.createElement("div")
+      const title = document.createElement("strong")
+      title.textContent = layer.name
+      const result = document.createElement("div")
+      result.textContent = "Reading map…"
+      const coords = document.createElement("small")
+      coords.textContent = `${lat.toFixed(2)}°, ${lng.toFixed(2)}°`
+      content.append(title, result, coords)
+      popup.setLngLat(lngLat).setDOMContent(content).addTo(map)
+      void sample(archiveFor(url), layer, lng, lat, signal)
+        .then((value) => {
+          if (signal.aborted) return
+          if (value === null) {
+            result.textContent = "No value here"
+            return
+          }
+          const [low, high] = layer.range
+          const sign = value === low ? "≤" : value === high ? "≥" : "≈"
+          const digits = high - low > 100 ? 0 : 2
+          result.textContent = `${sign} ${value.toFixed(digits)} ${layer.units}`
+        })
+        .catch(() => {
+          result.textContent = "Reading unavailable"
+        })
     }
-  }, [map, region, styles])
+    map.on("click", inspect)
+    return () => {
+      map.off("click", inspect)
+      request?.abort()
+      popup.remove()
+    }
+  }, [map, layer, url])
 
   useEffect(() => {
     const element = container.current
     if (!element) return
     const map = new maplibregl.Map({
       container: element,
-      style: BASEMAPS[shown.current],
-      bounds: CONUS_BOUNDS,
+      style: BASEMAPS[theme.current],
+      center: [-96, 38],
+      zoom: 3,
       attributionControl: false,
-      // A flat data map: north stays up, so there is no compass to bring it back.
       dragRotate: false,
       pitchWithRotate: false,
       touchPitch: false,
+      renderWorldCopies: false,
     })
     map.touchZoomRotate.disableRotation()
     map.keyboard.disableRotation()
-    // A short line, always shown, as OpenStreetMap asks; not a box that opens on load.
     map.addControl(
       new maplibregl.AttributionControl({ compact: false }),
       "bottom-right"
     )
-    map.on("load", () => setMap(map))
+    map.on("movestart", (event) => {
+      if (event.originalEvent) autoFit.current = false
+    })
+    map.on("resize", () => {
+      if (region.current && autoFit.current) fit(map, region.current)
+    })
+    map.on("style.load", () => {
+      styleLoading.current = false
+      // Keep city names legible over both ends of the palette.
+      for (const layer of map.getStyle().layers) {
+        if (layer.type !== "symbol") continue
+        if (layer.id.includes("country")) {
+          map.setLayoutProperty(layer.id, "visibility", "none")
+        } else if (theme.current === "dark" && layer.id.startsWith("place_")) {
+          map.setPaintProperty(layer.id, "text-color", "#f8faf5")
+          map.setPaintProperty(layer.id, "text-halo-color", "#172d28")
+          map.setPaintProperty(layer.id, "text-halo-width", 1.2)
+        }
+      }
+      setReady({ map, theme: theme.current })
+    })
+    map.on("error", () => {
+      // Even without a basemap, a local archive is enough to explore the data.
+      if (styleLoading.current) {
+        styleLoading.current = false
+        map.setStyle({ version: 8, sources: {}, layers: [] }, { diff: false })
+      }
+    })
     return () => {
-      setMap(null)
       map.remove()
     }
   }, [])
 
   return (
-    <div className="relative h-full w-full">
+    <>
       <div ref={container} className="h-full w-full" />
-      {!map && <Skeleton className="absolute inset-0 rounded-none" />}
-      {map && <MapControls map={map} />}
-    </div>
+      {map && (
+        <MapControls
+          map={map}
+          manual={() => {
+            autoFit.current = false
+          }}
+          reset={() => {
+            autoFit.current = true
+            if (region.current) fit(map, region.current, 500)
+          }}
+        />
+      )}
+      {url !== null && failed === url && (
+        <div role="alert" className="notice">
+          Couldn’t load this map.{" "}
+          <button type="button" onClick={() => window.location.reload()}>
+            Retry
+          </button>
+        </div>
+      )}
+    </>
   )
 }
 
-/** The basemap's lowest label layer, which data layers go under; undefined puts them on top. */
-function firstLabelLayer(map: maplibregl.Map): string | undefined {
-  return map.getStyle().layers.find((layer) => layer.type === "symbol")?.id
-}
-
-/** Zoom and locate, as shadcn buttons on the same glass as the panel. */
-function MapControls({ map }: { map: maplibregl.Map }) {
+function MapControls({
+  map,
+  reset,
+  manual,
+}: {
+  map: maplibregl.Map
+  reset: () => void
+  manual: () => void
+}) {
   const [locating, setLocating] = useState(false)
+  const [denied, setDenied] = useState(false)
   const marker = useRef<maplibregl.Marker | null>(null)
   useEffect(
     () => () => {
@@ -165,41 +282,78 @@ function MapControls({ map }: { map: maplibregl.Map }) {
   )
   const locate = () => {
     setLocating(true)
+    setDenied(false)
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => {
         setLocating(false)
         const here: [number, number] = [coords.longitude, coords.latitude]
         marker.current ??= new maplibregl.Marker()
         marker.current.setLngLat(here).addTo(map)
+        manual()
         map.flyTo({ center: here, zoom: Math.max(map.getZoom(), 8) })
       },
-      () => setLocating(false)
+      () => {
+        setLocating(false)
+        setDenied(true)
+      },
+      { timeout: 10000 }
     )
   }
-
   return (
-    <div className="absolute bottom-4 left-4 rounded-xl glass p-1">
-      <ButtonGroup orientation="vertical" aria-label="Map controls">
-        <Button size="icon" variant="ghost" onClick={() => map.zoomIn()}>
+    <div className="map-tools">
+      <div>
+        <button
+          type="button"
+          title="Zoom in"
+          aria-label="Zoom in"
+          onClick={() => {
+            manual()
+            map.zoomIn()
+          }}
+        >
           <Plus />
-          <span className="sr-only">Zoom in</span>
-        </Button>
-        <Button size="icon" variant="ghost" onClick={() => map.zoomOut()}>
+        </button>
+        <button
+          type="button"
+          title="Zoom out"
+          aria-label="Zoom out"
+          onClick={() => {
+            manual()
+            map.zoomOut()
+          }}
+        >
           <Minus />
-          <span className="sr-only">Zoom out</span>
-        </Button>
+        </button>
+      </div>
+      <div>
+        <button
+          type="button"
+          title="Reset map"
+          aria-label="Reset map"
+          onClick={() => {
+            setDenied(false)
+            reset()
+          }}
+        >
+          <Maximize />
+        </button>
         {"geolocation" in navigator && (
-          <Button
-            size="icon"
-            variant="ghost"
+          <button
+            type="button"
+            title="Show my location"
+            aria-label="Show my location"
             disabled={locating}
             onClick={locate}
           >
             <LocateFixed />
-            <span className="sr-only">Show my location</span>
-          </Button>
+          </button>
         )}
-      </ButtonGroup>
+      </div>
+      {denied && (
+        <button type="button" onClick={() => setDenied(false)}>
+          Location unavailable ×
+        </button>
+      )}
     </div>
   )
 }

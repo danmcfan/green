@@ -28,10 +28,10 @@ export function layerOf(id: string): LayerDefinition {
 export type GroupId = "soil" | "climate" | "ndvi" | "crops"
 
 export const GROUPS: { id: GroupId; label: string }[] = [
-  { id: "soil", label: "Soil" },
-  { id: "climate", label: "Climate" },
   { id: "ndvi", label: "NDVI" },
   { id: "crops", label: "Crops" },
+  { id: "climate", label: "Climate" },
+  { id: "soil", label: "Soil" },
 ]
 
 // Soil and climate Input layers are named by prefix in the pipeline too (sources.py).
