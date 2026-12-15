@@ -2,6 +2,7 @@
 
 import io
 import math
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -40,14 +41,23 @@ def colorize(values: np.ndarray, layer: LayerDefinition) -> np.ndarray:
     return np.round(np.concatenate([rgb, alpha], axis=-1)).astype(np.uint8)
 
 
+@lru_cache(maxsize=64)
+def _palette(layer: LayerDefinition) -> bytes:
+    steps = colorize(np.linspace(*layer.range, PALETTE_STEPS), layer)
+    return bytes(3) + steps[:, :3].tobytes()
+
+
 def _palette_image(values: np.ndarray, layer: LayerDefinition) -> Image.Image:
     """Palette image of `values`, each drawn in its nearest PALETTE_STEPS color."""
     low, high = layer.range
-    steps = colorize(np.linspace(low, high, PALETTE_STEPS), layer)
-    position = np.clip((values - low) / (high - low), 0, 1) * (PALETTE_STEPS - 1)
-    index = np.where(np.isnan(values), 0, np.round(np.nan_to_num(position)) + 1)
-    image = Image.fromarray(index.astype(np.uint8), "P")
-    image.putpalette([0, 0, 0, *steps[:, :3].ravel().tolist()])
+    position = (values - low) / (high - low)
+    np.clip(position, 0, 1, out=position)
+    position *= PALETTE_STEPS - 1
+    np.rint(position, out=position)
+    position += 1
+    position[np.isnan(values)] = 0
+    image = Image.fromarray(position.astype(np.uint8))
+    image.putpalette(_palette(layer))
     image.info["transparency"] = 0
     return image
 
@@ -69,10 +79,9 @@ def tiles_covering(grid: Grid, zoom: int) -> list[tuple[int, int, int]]:
     return [(zoom, x, y) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)]
 
 
-def render_tile(
-    values: np.ndarray, grid: Grid, layer: LayerDefinition, z: int, x: int, y: int
-) -> bytes | None:
-    """Palette PNG of one web-mercator tile, sampled nearest-cell; None if it holds no values."""
+@lru_cache(maxsize=512)
+def _tile_indices(grid: Grid, z: int, x: int, y: int) -> tuple[np.ndarray, np.ndarray]:
+    """Separable Mercator lookup, shared by every layer and date on the same grid."""
     n = 2**z
     px = (x + (np.arange(TILE_SIZE) + 0.5) / TILE_SIZE) / n
     py = (y + (np.arange(TILE_SIZE) + 0.5) / TILE_SIZE) / n
@@ -80,16 +89,23 @@ def render_tile(
     lat = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * py))))
     col = np.floor((lon - grid.x0) / CELL).astype(int)
     row = np.floor((grid.y0 - lat) / CELL).astype(int)
+    return row, col
+
+
+def render_tile(
+    values: np.ndarray, grid: Grid, layer: LayerDefinition, z: int, x: int, y: int
+) -> bytes | None:
+    """Palette PNG of one web-mercator tile, sampled nearest-cell; None if it holds no values."""
+    row, col = _tile_indices(grid, z, x, y)
     col_ok = (col >= 0) & (col < grid.width)
     row_ok = (row >= 0) & (row < grid.height)
     if not col_ok.any() or not row_ok.any():
         return None
-    sampled = np.full((TILE_SIZE, TILE_SIZE), np.nan)
-    inside = row_ok[:, None] & col_ok[None, :]
-    rows, cols = np.broadcast_arrays(row[:, None], col[None, :])
-    sampled[inside] = values[rows[inside], cols[inside]]
-    if np.isnan(sampled).all():
+    pixels = values[np.ix_(row[row_ok], col[col_ok])]
+    if np.isnan(pixels).all():
         return None
+    sampled = np.full((TILE_SIZE, TILE_SIZE), np.nan)
+    sampled[np.ix_(row_ok, col_ok)] = pixels
     buffer = io.BytesIO()
     _palette_image(sampled, layer).save(buffer, "PNG", optimize=True, transparency=0)
     return buffer.getvalue()

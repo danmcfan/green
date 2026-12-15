@@ -54,5 +54,5 @@ def land_share(grid: Grid, boundary: shapely.Geometry, samples: int = 4) -> np.n
     lon = grid.x0 + (np.arange(grid.width)[:, None] * CELL + offsets).ravel()
     lat = grid.y0 - (np.arange(grid.height)[:, None] * CELL + offsets).ravel()
     shapely.prepare(boundary)
-    inside = shapely.contains_xy(boundary, *np.meshgrid(lon, lat))
+    inside = shapely.contains_xy(boundary, lon[None, :], lat[:, None])
     return inside.reshape(grid.height, samples, grid.width, samples).mean(axis=(1, 3))

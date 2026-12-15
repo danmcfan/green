@@ -26,7 +26,7 @@ from green.progress import Progress, step
 from green.sources import CLIMATE_LAYERS, COVER_CLASSES, SOIL_LAYERS, Satellite, Source
 from green.store import Store
 from green.tiles import MAX_ZOOM, write_pmtiles
-from green.train import HOLDOUTS, input_stack, last_year_climate, natural_cells, train
+from green.train import HOLDOUTS, natural_cells, train, year_inputs
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +64,9 @@ def ndvi_correction(source: Source, store: Store, cover_class: np.ndarray) -> np
         def fetch():
             return {"ndvi": source.ndvi(grid, year, satellite)[0]}
 
-        return _cached(store, f"{CORRECTION_YEARS}/{satellite}/{year}", source, fetch)["ndvi"]
+        return _cached(store, f"{CORRECTION_YEARS}/{satellite}/{year}", source, fetch, "ndvi")[
+            "ndvi"
+        ]
 
     modis = np.stack([year_ndvi(y, "modis") for y in OVERLAP_YEARS])
     viirs = np.stack([year_ndvi(y, "viirs") for y in OVERLAP_YEARS])
@@ -78,19 +80,16 @@ def ndvi_correction(source: Source, store: Store, cover_class: np.ndarray) -> np
     return coeffs
 
 
-def _cached(store: Store, name: str, source: Source, fetch: Callable[[], dict]) -> dict:
-    """A saved extract file if it came from this source, else fetch and save it.
-
-    A run that fails part way keeps every file it finished; `green clear` deletes them.
-    """
-    if store.path(name).exists():
-        saved = store.load(name)
-        if "source" in saved and str(saved.pop("source")) == source.name:
-            logger.info("Using saved %s", name)
-            return saved
+def _cached(
+    store: Store, name: str, source: Source, fetch: Callable[[], dict], *keys: str
+) -> dict[str, np.ndarray]:
+    """Resume extraction without decompressing grids that the caller doesn't need."""
+    if store.from_source(name, source.name):
+        logger.info("Using saved %s", name)
+        return store.load(name, *keys) if keys else {}
     arrays = fetch()
     store.save(name, source=np.array(source.name), **arrays)
-    return arrays
+    return {key: arrays[key] for key in keys}
 
 
 def extract(source: Source, store: Store, years: list[int]) -> None:
@@ -103,7 +102,7 @@ def extract(source: Source, store: Store, years: list[int]) -> None:
         natural_share, cover_class = source.land_cover(grid)
         return {"natural_share": natural_share, "cover_class": cover_class}
 
-    cover_class = _cached(store, "land_cover", source, land_cover)["cover_class"]
+    _cached(store, "land_cover", source, land_cover)
     _cached(store, "land", source, lambda: {"land_share": source.land(grid)})
 
     # The recent rainfall Input layer for early months of the first year needs the year before.
@@ -119,6 +118,7 @@ def extract(source: Source, store: Store, years: list[int]) -> None:
             if year <= LAST_MODIS_YEAR:
                 ndvi, good = source.ndvi(grid, year, "modis")
             else:
+                cover_class = store.load("land_cover", "cover_class")["cover_class"]
                 coeffs = ndvi_correction(source, store, cover_class)
                 ndvi, good = source.ndvi(grid, year, "viirs")
                 ndvi = apply_correction(ndvi, cover_class, coeffs)
@@ -153,17 +153,20 @@ def clear(store: Store, only: list[str] | None = None) -> list[Path]:
 def predict(store: Store, model_path: Path) -> None:
     """Predicted NDVI over every cell, and the residual on natural cells, per year."""
     model = joblib.load(model_path)
-    soil = store.load("soil")
     natural = natural_cells(store)
     land = land_cells(store)
     years = store.years("ndvi")
     progress = Progress("Predicting years", len(years), interval=0)
-    for year in years:
-        x = input_stack(soil, store.load(f"climate/{year}"), last_year_climate(store, year))
-        valid = ~np.isnan(x).any(axis=-1) & land
-        predicted = np.full(valid.shape, np.nan)
-        predicted[valid] = model["pipeline"].predict(x[valid])
-        observed = store.load(f"ndvi/{year}")["ndvi"]
+    for year, x in year_inputs(store, land):
+        predicted = np.full((12, *land.shape), np.nan)
+        # Bound the scaler and prediction buffers to one month.
+        for month, inputs in enumerate(x):
+            valid = ~np.isnan(inputs).any(axis=-1)
+            if valid.any():
+                result = np.full(len(inputs), np.nan)
+                result[valid] = model["pipeline"].predict(inputs[valid])
+                predicted[month, land] = result
+        observed = store.load(f"ndvi/{year}", "ndvi")["ndvi"]
         residual = np.where(natural, observed - predicted, np.nan)
         store.save(f"predict/{year}", predicted=predicted, residual=residual)
         progress.advance()
@@ -178,24 +181,25 @@ def crop_effects(store: Store) -> dict:
     natural = natural_cells(store)
     farm = store.load("land_cover")["cover_class"] == COVER_CLASSES.index("farm")
     for year in store.years("predict"):
-        observed = store.load(f"ndvi/{year}")["ndvi"]
-        predicted = store.load(f"predict/{year}")["predicted"]
+        observed = store.load(f"ndvi/{year}", "ndvi")["ndvi"]
+        predicted = store.load(f"predict/{year}", "predicted")["predicted"]
         store.save(f"crop_effect/{year}", effect=crop_effect(observed, predicted, farm))
 
     # Held-out predictions keep this honest: each cell was predicted by a model that never
     # saw its spatial block, its year, or both (ADR 0006).
     held_out = store.load("train/held_out")
-    blocks = store.load("train/blocks")["blocks"]
+    blocks = store.load("train/blocks", "blocks")["blocks"]
     near = near_farm(farm, natural)
     rows, cols = held_out["row"], held_out["col"]
+    adjacent = near[rows, cols]
     errors = {}
     for holdout in HOLDOUTS:
-        keep = held_out["holdout"] == holdout
+        keep = adjacent & (held_out["holdout"] == holdout)
         errors[holdout] = regional_rmse(
             held_out["observed"][keep],
             held_out["predicted"][keep],
-            near[rows, cols][keep],
-            blocks[rows, cols][keep],
+            adjacent[keep],
+            blocks[rows[keep], cols[keep]],
         )
     (store.root / "crop_effect").mkdir(parents=True, exist_ok=True)
     (store.root / "crop_effect" / "regional_error.json").write_text(json.dumps(errors, indent=2))
@@ -215,12 +219,12 @@ def _unmasked_maps(store: Store, layer_id: str) -> Iterator[tuple[str, np.ndarra
     def monthly(kind: str, key: str):
         # Only the years with Observed NDVI: not the climate lead-in year before them.
         for year in store.years("ndvi" if kind == "climate" else kind):
-            values = store.load(f"{kind}/{year}")[key]
+            values = store.load(f"{kind}/{year}", key)[key]
             for month in range(12):
                 yield f"{year}-{month + 1:02d}", values[month]
 
     if layer_id in SOIL_LAYERS:
-        yield layer_id, store.load("soil")[layer_id]
+        yield layer_id, store.load("soil", layer_id)[layer_id]
     elif layer_id in CLIMATE_LAYERS:
         yield from monthly("climate", layer_id)
     elif layer_id == "observed_ndvi":
@@ -235,7 +239,7 @@ def _unmasked_maps(store: Store, layer_id: str) -> Iterator[tuple[str, np.ndarra
         # The map shows the largest error of the three holdouts, so it is never too low.
         errors = json.loads((store.root / "crop_effect" / "regional_error.json").read_text())
         by_holdout = {h: {int(b): e for b, e in by_block.items()} for h, by_block in errors.items()}
-        blocks = store.load("train/blocks")["blocks"]
+        blocks = store.load("train/blocks", "blocks")["blocks"]
         yield layer_id, regional_map(worst_error(by_holdout), blocks)
     else:
         raise ValueError(f"no pipeline output for layer {layer_id!r}")

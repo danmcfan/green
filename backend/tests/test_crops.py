@@ -60,3 +60,14 @@ def test_worst_error_takes_the_largest_rmse_over_holdouts_for_each_block():
         1: {"rmse": 0.3, "cells": 2},
         2: {"rmse": 0.05, "cells": 1},
     }
+
+
+def test_regional_rmse_broadcasts_across_months_and_skips_missing_cells():
+    blocks = np.array([[4, 999999, 4]])
+    mask = np.array([[True, False, True]])
+    observed = np.array([[[1.0, 7, np.nan]], [[0, 7, 2.0]]])
+    predicted = np.zeros_like(observed)
+    errors = regional_rmse(observed, predicted, mask, blocks)
+    assert errors == {4: {"rmse": pytest.approx(np.sqrt(5 / 3)), "cells": 3}}
+    assert regional_rmse(observed, predicted, ~np.ones_like(mask), blocks) == {}
+    assert np.isnan(regional_map({}, blocks)).all()

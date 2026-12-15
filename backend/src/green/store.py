@@ -20,9 +20,18 @@ class Store:
         path.parent.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(path, **arrays)
 
-    def load(self, name: str) -> dict[str, np.ndarray]:
+    def load(self, name: str, *keys: str) -> dict[str, np.ndarray]:
+        """Read just the requested arrays, or all arrays when no keys are given."""
         with np.load(self.path(name)) as data:
-            return dict(data)
+            return {key: data[key] for key in keys or data.files}
+
+    def from_source(self, name: str, source: str) -> bool:
+        """Check the small provenance entry without inflating any grid arrays."""
+        path = self.path(name)
+        if not path.exists():
+            return False
+        with np.load(path) as data:
+            return "source" in data and str(data["source"]) == source
 
     def years(self, kind: str) -> list[int]:
         return sorted(int(p.stem) for p in (self.root / kind).glob("*.npz"))

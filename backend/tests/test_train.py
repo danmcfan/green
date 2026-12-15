@@ -257,3 +257,60 @@ def test_cell_sample_keeps_a_fixed_seed_fraction_of_the_cells():
 def test_cell_fraction_must_be_a_share_of_the_cells():
     with pytest.raises(ValueError):
         sample_cells(np.ones((2, 2), bool), 0, seed=0)
+
+
+def test_spatial_and_combined_use_the_same_fit(monkeypatch):
+    from importlib import import_module
+
+    train = import_module("green.train")
+
+    rows = _rows([2010, 2011, 2012], cells=8)
+    folds = (rows.row > 0).astype(int)
+    calls = []
+
+    def fit(train_rows, tests, seed):
+        calls.append([np.unique(t.year).tolist() for t in tests])
+        # No time or place from the combined holdout may leak into training.
+        if len(tests) == 2:
+            assert 2012 not in train_rows.year
+            assert not np.intersect1d(train_rows.row, tests[1].row).size
+        return [{"gbm": t.y} for t in tests]
+
+    monkeypatch.setattr(train, "_predict_all", fit)
+    monkeypatch.setattr(train, "_predict_departure", lambda _, test, seed: (test.y, test.y))
+    evaluate(rows, folds, [2012], seed=0)
+    assert calls == [[[2012]], [[2010, 2011], [2012]], [[2010, 2011], [2012]]]
+
+
+def test_flat_inputs_match_the_original_grid_across_years_and_gaps(tmp_path):
+    from green.grid import Grid
+    from green.sources import SyntheticSource
+    from green.store import Store
+    from green.train import year_inputs
+
+    grid = Grid(-91, 42, 5, 4)
+    source = SyntheticSource()
+    store = Store(tmp_path)
+    soil = source.soil(grid)
+    store.save("soil", **soil)
+    cells = np.arange(20).reshape(grid.shape) % 3 == 1
+    climate = {y: source.climate(grid, y) for y in [2009, 2010, 2011, 2013]}
+    for year, data in climate.items():
+        store.save(f"climate/{year}", **data)
+        if year != 2009:
+            store.save(f"ndvi/{year}", ndvi=np.zeros((12, *grid.shape)))
+    result = dict(year_inputs(store, cells))
+    assert list(result) == [2010, 2011, 2013]
+    for year, values in result.items():
+        full = input_stack(soil, climate[year], climate.get(year - 1))
+        np.testing.assert_array_equal(values, full[:, cells])
+
+
+def test_two_year_record_scores_climatology_without_inventing_departures():
+    from green.train import _predict_departure
+
+    train = _cell_rows([2010], [0.6])
+    test = _cell_rows([2011], [0.8])
+    usual, corrected = _predict_departure(train, test, seed=0)
+    np.testing.assert_array_equal(usual, [0.6])
+    np.testing.assert_array_equal(corrected, usual)

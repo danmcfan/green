@@ -375,3 +375,14 @@ def test_cells_mostly_outside_the_us_are_left_out_of_training_predictions_and_ma
     for _, values in pipeline._layer_maps(store, "soil_clay_0cm"):
         assert np.isnan(values[sea]).all()
         assert not np.isnan(values[~sea]).all()
+
+
+def test_resumed_extract_only_reads_provenance(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    pipeline.extract(SyntheticSource(), store, [2010, 2011])
+
+    def unexpected_load(name, *keys):
+        pytest.fail(f"unnecessarily loaded cached grid {name}")
+
+    monkeypatch.setattr(store, "load", unexpected_load)
+    pipeline.extract(SyntheticSource(), store, [2010, 2011])

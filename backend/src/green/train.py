@@ -1,6 +1,7 @@
 """Train the natural-cover NDVI model and report honest scores (docs/research §5–6)."""
 
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,19 +50,18 @@ def input_stack(
     climate: dict[str, np.ndarray],
     last_year: dict[str, np.ndarray] | None,
 ) -> np.ndarray:
-    """(12, height, width, layer) Input layers for one year, in INPUT_LAYERS order.
+    """Stack one year of Input layers for a grid or a flat selection of cells.
 
     `last_year` is the previous year's climate, for the recent layers early in the year; without
     it, those months' recent layers are NaN.
     """
-    months, height, width = climate[CLIMATE_LAYERS[0]].shape
-    angle = 2 * np.pi * np.arange(months) / 12
-    columns = [np.broadcast_to(soil[name], (months, height, width)) for name in SOIL_LAYERS]
+    shape = climate[CLIMATE_LAYERS[0]].shape
+    angle = 2 * np.pi * np.arange(shape[0]) / 12
+    angle = angle.reshape((shape[0],) + (1,) * (len(shape) - 1))
+    columns = [np.broadcast_to(soil[name], shape) for name in SOIL_LAYERS]
     columns += [climate[name] for name in CLIMATE_LAYERS]
     columns += [_recent(climate, last_year, *spec) for spec in RECENT_LAYERS.values()]
-    columns += [
-        np.broadcast_to(f(angle)[:, None, None], (months, height, width)) for f in (np.sin, np.cos)
-    ]
+    columns += [np.broadcast_to(f(angle), shape) for f in (np.sin, np.cos)]
     # float32 halves the memory of a run's rows; the data come from float32 extracts anyway.
     return np.stack(columns, axis=-1, dtype=np.float32)
 
@@ -84,13 +84,33 @@ def _recent(
     return window[:-1].mean(axis=-1)
 
 
-def last_year_climate(store: Store, year: int) -> dict[str, np.ndarray] | None:
-    """The climate for the year before `year`, if it has been extracted."""
-    return store.load(f"climate/{year - 1}") if year - 1 in store.years("climate") else None
+def year_inputs(store: Store, cells: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
+    """Build inputs only for selected cells, in row-major order, with one read per year."""
+    soil = {name: data[cells] for name, data in store.load("soil", *SOIL_LAYERS).items()}
+    recent = {name for name, _ in RECENT_LAYERS.values()}
+    lookback = max(months for _, months in RECENT_LAYERS.values())
+    previous = None
+    last = None
+    for year in store.years("ndvi"):
+        if previous != year - 1:
+            path = f"climate/{year - 1}"
+            last = (
+                {k: v[-lookback:, cells] for k, v in store.load(path, *recent).items()}
+                if store.path(path).exists()
+                else None
+            )
+        climate = {
+            k: v[:, cells] for k, v in store.load(f"climate/{year}", *CLIMATE_LAYERS).items()
+        }
+        yield year, input_stack(soil, climate, last)
+        last = {k: climate[k][-lookback:].copy() for k in recent}
+        previous = year
 
 
 def natural_cells(store: Store) -> np.ndarray:
-    return (store.load("land_cover")["natural_share"] >= NATURAL_SHARE) & land_cells(store)
+    return (
+        store.load("land_cover", "natural_share")["natural_share"] >= NATURAL_SHARE
+    ) & land_cells(store)
 
 
 def run_size(
@@ -137,24 +157,23 @@ def build_rows(store: Store, cell_fraction: float = 1, seed: int = 0) -> Rows:
     With `cell_fraction` below 1, only a fixed-seed sample of the natural cells gives rows, each
     with all its years and months, so Spatial blocks and year holdouts still work.
     """
-    soil = store.load("soil")
     natural = sample_cells(natural_cells(store), cell_fraction, seed)
     parts = []
-    for year in store.years("ndvi"):
+    row, col = np.nonzero(natural)
+    for year, x in year_inputs(store, natural):
         observed = store.load(f"ndvi/{year}")
-        x = input_stack(soil, store.load(f"climate/{year}"), last_year_climate(store, year))
-        y = observed["ndvi"]
-        keep = natural & ~np.isnan(y) & ~np.isnan(x).any(axis=-1)
-        month, row, col = np.nonzero(keep)
+        y = observed["ndvi"][:, natural]
+        keep = ~np.isnan(y) & ~np.isnan(x).any(axis=-1)
+        month, cell = np.nonzero(keep)
         parts.append(
             Rows(
                 x[keep],
                 y[keep],
-                quality_weight(np.nan_to_num(observed["good_share"][keep])),
+                quality_weight(np.nan_to_num(observed["good_share"][month, row[cell], col[cell]])),
                 np.full(len(month), year),
                 month,
-                row,
-                col,
+                row[cell],
+                col[cell],
             )
         )
     return Rows(
@@ -164,10 +183,9 @@ def build_rows(store: Store, cell_fraction: float = 1, seed: int = 0) -> Rows:
 
 def assign_folds(blocks: np.ndarray, n_folds: int, seed: int) -> np.ndarray:
     """Fold of each item, with all items of one block in the same fold."""
-    unique = np.unique(blocks)
+    unique, index = np.unique(blocks, return_inverse=True)
     order = np.random.default_rng(seed).permutation(len(unique))
-    fold_of_block = dict(zip(unique, order % min(n_folds, len(unique)), strict=True))
-    return np.array([fold_of_block[b] for b in blocks])
+    return (order % min(n_folds, len(unique)))[index]
 
 
 def held_out_years(years: list[int], n: int = HELD_OUT_YEARS) -> list[int]:
@@ -200,27 +218,32 @@ def _fit(model: Pipeline, rows: Rows) -> Pipeline:
     return model.fit(rows.x, rows.y, model__sample_weight=rows.weight)
 
 
-def _predict_all(train: Rows, test: Rows, seed: int, climatology: bool) -> dict[str, np.ndarray]:
-    """Predictions on `test` from each baseline and the model, all fitted on `train` only."""
-    predictions = {
-        "mean": np.full(len(test.y), np.average(train.y, weights=train.weight)),
-        "ridge": _fit(Pipeline([("scale", StandardScaler()), ("model", Ridge())]), train).predict(
-            test.x
-        ),
-        "gbm": _fit(gbm(seed), train).predict(test.x),
-    }
-    if climatology:
-        # Only fair for unseen years: unseen places have no history.
-        test_climatology = _climatology(train, test, fallback=predictions["mean"])
-        predictions["climatology"] = test_climatology
-        # Do the Input layers explain the Departure?
-        departure = _training_departures(train)
-        has_departure = ~np.isnan(departure)
-        departure_rows = Rows(**{**vars(train), "y": departure}).take(has_departure)
-        predictions["climatology_gbm"] = test_climatology + _fit(gbm(seed), departure_rows).predict(
-            test.x
-        )
-    return predictions
+def _predict_all(train: Rows, tests: list[Rows], seed: int) -> list[dict[str, np.ndarray]]:
+    """Score multiple holdouts sharing a training set with a single fit per model."""
+    mean = np.average(train.y, weights=train.weight)
+    ridge = _fit(Pipeline([("scale", StandardScaler()), ("model", Ridge())]), train)
+    model = _fit(gbm(seed), train)
+    return [
+        {
+            "mean": np.full(len(test.y), mean),
+            "ridge": ridge.predict(test.x),
+            "gbm": model.predict(test.x),
+        }
+        for test in tests
+    ]
+
+
+def _predict_departure(train: Rows, test: Rows, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Temporal baseline and its correction. Unseen places have no such history."""
+    usual = _climatology(train, test, fallback=np.average(train.y, weights=train.weight))
+    departure = _training_departures(train)
+    valid = ~np.isnan(departure)
+    if not valid.any():
+        return usual, usual
+    model = gbm(seed).fit(
+        train.x[valid], departure[valid], model__sample_weight=train.weight[valid]
+    )
+    return usual, usual + model.predict(test.x)
 
 
 def _climatology(train: Rows, test: Rows, fallback: np.ndarray | float) -> np.ndarray:
@@ -232,9 +255,8 @@ def _climatology(train: Rows, test: Rows, fallback: np.ndarray | float) -> np.nd
     )
     train_key = np.ravel_multi_index((train.row, train.col, train.month), dims)
     test_key = np.ravel_multi_index((test.row, test.col, test.month), dims)
-    order = np.argsort(train_key)
-    unique, start = np.unique(train_key[order], return_index=True)
-    means = np.add.reduceat(train.y[order], start) / np.diff(np.append(start, len(order)))
+    unique, group, counts = np.unique(train_key, return_inverse=True, return_counts=True)
+    means = np.bincount(group, weights=train.y) / counts
     index = np.clip(np.searchsorted(unique, test_key), 0, len(unique) - 1)
     return np.where(unique[index] == test_key, means[index], fallback)
 
@@ -245,19 +267,10 @@ def _training_departures(train: Rows) -> np.ndarray:
     Leaving the row's own year out keeps it from pulling its climatology toward itself, which
     would shrink the Departures. NaN where no other year has that cell and month.
     """
-    cell_month = _group(train.row, train.col, train.month)
-    own_year = _group(train.row, train.col, train.month, train.year)
-    others_sum = (
-        np.bincount(cell_month, train.y)[cell_month] - np.bincount(own_year, train.y)[own_year]
-    )
-    others_count = np.bincount(cell_month)[cell_month] - np.bincount(own_year)[own_year]
-    with np.errstate(invalid="ignore", divide="ignore"):
-        return np.where(others_count > 0, train.y - others_sum / others_count, np.nan)
-
-
-def _group(*keys: np.ndarray) -> np.ndarray:
-    """A group index for each row, shared by rows with equal `keys`."""
-    return np.unique(np.stack(keys), axis=1, return_inverse=True)[1].ravel()
+    key = _cell_key(train)
+    cell_month = np.unique(key, return_inverse=True)[1]
+    own_year = np.unique(key * 10_000 + train.year, return_inverse=True)[1]
+    return _departures(train, cell_month, own_year, np.ones(len(key), bool))
 
 
 def _departure_r2(observed: np.ndarray, predicted: np.ndarray, usual: np.ndarray) -> float:
@@ -280,7 +293,7 @@ def _summarise(per_fold: list[dict[str, dict[str, float]]]) -> dict:
 
 def evaluate(
     rows: Rows, folds: np.ndarray, test_years: list[int], seed: int
-) -> tuple[dict, Rows, np.ndarray, np.ndarray]:
+) -> tuple[dict, HeldOut, np.ndarray, np.ndarray]:
     """Scores for spatial-only, temporal-only and combined holdouts.
 
     Also returns every held-out row, its model prediction and its holdout (one of
@@ -291,50 +304,56 @@ def evaluate(
     report: dict = {"test_years": test_years, "folds": int(folds.max()) + 1}
 
     logger.info("Fitting unseen-years holdout (test years %s)", test_years)
-    temporal = _predict_all(rows.take(~is_test_year), rows.take(is_test_year), seed, True)
+    past = rows.take(~is_test_year)
     test = rows.take(is_test_year)
+    temporal = _predict_all(past, [test], seed)[0]
+    temporal["climatology"], temporal["climatology_gbm"] = _predict_departure(past, test, seed)
     report["temporal"] = _summarise([{m: metrics(test.y, p) for m, p in temporal.items()}])
     report["temporal_departure_r2"] = {
         m: _departure_r2(test.y, p, temporal["climatology"]) for m, p in temporal.items()
     }
-    held_out = [(test, temporal["gbm"], "temporal")]
-
-    past = rows.take(~is_test_year)
-    past_folds = folds[~is_test_year]
+    past_index, test_index = np.flatnonzero(~is_test_year), np.flatnonzero(is_test_year)
+    held_out = [(test_index, temporal["gbm"], "temporal")]
+    del temporal, past, test
+    past_folds, test_folds = folds[past_index], folds[test_index]
     if report["folds"] < 2:
         logger.warning("Only one spatial block: skipping spatial and combined holdouts")
-        return report, *_held_out_rows(held_out)
+        return report, *_held_out_rows(rows, held_out)
 
     spatial, combined = [], []
     for k in range(report["folds"]):
         logger.info("Fitting spatial fold %d of %d", k + 1, report["folds"])
-        held = past.take(past_folds == k)
-        predictions = _predict_all(past.take(past_folds != k), held, seed, False)
-        held_out.append((held, predictions["gbm"], "spatial"))
-        spatial.append({m: metrics(held.y, p) for m, p in predictions.items()})
-
-        unseen = test.take(folds[is_test_year] == k)
-        if len(unseen.y):
-            predictions = _predict_all(past.take(past_folds != k), unseen, seed, False)
-            held_out.append((unseen, predictions["gbm"], "combined"))
-            combined.append({m: metrics(unseen.y, p) for m, p in predictions.items()})
-    report["spatial"] = _summarise(spatial)
+        held = past_index[past_folds == k]
+        unseen = test_index[test_folds == k]
+        groups = [(held, "spatial", spatial), (unseen, "combined", combined)]
+        groups = [group for group in groups if len(group[0])]
+        if not groups:
+            continue
+        predictions = _predict_all(
+            rows.take(past_index[past_folds != k]),
+            [rows.take(index) for index, _, _ in groups],
+            seed,
+        )
+        for (index, name, scores), estimates in zip(groups, predictions, strict=True):
+            held_out.append((index, estimates["gbm"], name))
+            observed = rows.y[index]
+            scores.append({m: metrics(observed, p) for m, p in estimates.items()})
+    if spatial:
+        report["spatial"] = _summarise(spatial)
     if combined:
         report["combined"] = _summarise(combined)
-    return report, *_held_out_rows(held_out)
+    return report, *_held_out_rows(rows, held_out)
 
 
 def leave_one_year_out(rows: Rows, seed: int) -> dict:
     """Temporal Departure R² of climatology_gbm with each year held out in turn (issue #26)."""
     scores = {}
-    for year in sorted(set(rows.year.tolist())):
+    for year in np.unique(rows.year).tolist():
         logger.info("Fitting leave-one-year-out holdout (year %d)", year)
         is_year = rows.year == year
         test = rows.take(is_year)
-        predictions = _predict_all(rows.take(~is_year), test, seed, climatology=True)
-        scores[year] = _departure_r2(
-            test.y, predictions["climatology_gbm"], predictions["climatology"]
-        )
+        usual, predicted = _predict_departure(rows.take(~is_year), test, seed)
+        scores[year] = _departure_r2(test.y, predicted, usual)
     mean = float(np.mean(list(scores.values())))
     above_zero = sum(s > 0 for s in scores.values())
     return {
@@ -355,48 +374,54 @@ def departure_skill(
     Observed NDVI quality. Each test fits the GBM on training Departures (baselines from every
     training row) and scores held-out rows, both drawn from a fixed-seed sample of `sample` rows.
     """
-    cell_month = np.unique(_cell_key(rows), return_inverse=True)[1]
-    own_year = np.unique(_cell_key(rows) * 10_000 + rows.year, return_inverse=True)[1]
+    key = _cell_key(rows)
+    cell_month = np.unique(key, return_inverse=True)[1]
+    own_year = np.unique(key * 10_000 + rows.year, return_inverse=True)[1]
+    del key
     picked = np.sort(
         np.random.default_rng(seed).choice(len(rows.y), min(sample, len(rows.y)), replace=False)
     )
     target = _departures(rows, cell_month, own_year, np.ones(len(rows.y), bool))[picked]
-    years = sorted(set(rows.year.tolist()))
-    fold_ids = sorted(set(folds.tolist()))
-    tests: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {
-        "unseen_years": [(rows.year != y, rows.year == y) for y in years] if len(years) > 1 else [],
-        "unseen_places": [(folds != k, folds == k) for k in fold_ids] if len(fold_ids) > 1 else [],
-        "unseen_years_and_places": [
-            ((rows.year != y) & (folds != k), (rows.year == y) & (folds == k))
-            for y in years
-            for k in fold_ids
-        ]
-        if len(years) > 1 and len(fold_ids) > 1
-        else [],
-    }
+    years, fold_ids = np.unique(rows.year), np.unique(folds)
+    sampled_year, sampled_fold = rows.year[picked], folds[picked]
+    results: dict[str, list[dict]] = {}
+
+    def score(name: str, departure: np.ndarray, train: np.ndarray, test: np.ndarray) -> None:
+        fit = train & ~np.isnan(departure)
+        check = test & ~np.isnan(target)
+        if not fit.any() or not check.any():
+            return
+        logger.info("Fitting Departure skill, %s test %d", name, len(results.get(name, [])) + 1)
+        indices = picked[fit]
+        model = gbm(seed).fit(
+            rows.x[indices], departure[fit], model__sample_weight=rows.weight[indices]
+        )
+        indices = picked[check]
+        results.setdefault(name, []).append(
+            _departure_score(target[check], model.predict(rows.x[indices]), rows.weight[indices])
+        )
+
+    # Every month of a cell belongs to the same fold. Excluding other places never
+    # changes that cell's history. Compute baselines just once per excluded year,
+    # using every row before sampling, and keep only sample-sized split masks.
+    if len(fold_ids) > 1:
+        for k in fold_ids:
+            score("unseen_places", target, sampled_fold != k, sampled_fold == k)
+    if len(years) > 1:
+        for year in years:
+            departure = _departures(rows, cell_month, own_year, rows.year != year)[picked]
+            test = sampled_year == year
+            score("unseen_years", departure, ~test, test)
+            if len(fold_ids) > 1:
+                for k in fold_ids:
+                    held = sampled_fold == k
+                    score("unseen_years_and_places", departure, ~test & ~held, test & held)
+
     report: dict = {"sample_rows": len(picked)}
-    for holdout, splits in tests.items():
-        scores = []
-        for i, (is_train, is_test) in enumerate(splits):
-            logger.info("Fitting Departure skill, %s test %d of %d", holdout, i + 1, len(splits))
-            departure = _departures(rows, cell_month, own_year, is_train)[picked]
-            fit = is_train[picked] & ~np.isnan(departure)
-            score = is_test[picked] & ~np.isnan(target)
-            if not fit.any() or not score.any():
-                continue
-            train = rows.take(picked[fit])
-            train.y = departure[fit]
-            model = _fit(gbm(seed), train)
-            scores.append(
-                _departure_score(
-                    target[score], model.predict(rows.x[picked[score]]), rows.weight[picked[score]]
-                )
-            )
-        if scores:
-            report[holdout] = {
-                name: float(np.mean([s[name] for s in scores]))
-                for name in ("r2", "rmse", "rmse_zero")
-            } | {"above_zero": sum(s["r2"] > 0 for s in scores), "tests": len(scores)}
+    for holdout, scores in results.items():
+        report[holdout] = {
+            name: float(np.mean([s[name] for s in scores])) for name in ("r2", "rmse", "rmse_zero")
+        } | {"above_zero": sum(s["r2"] > 0 for s in scores), "tests": len(scores)}
     return report
 
 
@@ -432,15 +457,26 @@ def _departure_score(observed: np.ndarray, predicted: np.ndarray, weight: np.nda
     }
 
 
+@dataclass
+class HeldOut:
+    """Only the observation and coordinates are needed after scoring."""
+
+    y: np.ndarray
+    year: np.ndarray
+    month: np.ndarray
+    row: np.ndarray
+    col: np.ndarray
+
+
 def _held_out_rows(
-    parts: list[tuple[Rows, np.ndarray, str]],
-) -> tuple[Rows, np.ndarray, np.ndarray]:
-    rows = Rows(
-        *(np.concatenate([getattr(r, f) for r, _, _ in parts]) for f in Rows.__dataclass_fields__)
-    )
+    rows: Rows,
+    parts: list[tuple[np.ndarray, np.ndarray, str]],
+) -> tuple[HeldOut, np.ndarray, np.ndarray]:
+    index = np.concatenate([i for i, _, _ in parts])
+    held = HeldOut(*(getattr(rows, f)[index] for f in HeldOut.__dataclass_fields__))
     predicted = np.concatenate([p for _, p, _ in parts])
     holdout = np.concatenate([np.full(len(p), name) for _, p, name in parts])
-    return rows, predicted, holdout
+    return held, predicted, holdout
 
 
 def _log_departure_skill(skill: dict) -> None:
@@ -476,7 +512,7 @@ def train(
         raise ValueError(
             f"no natural cells (natural cover ≥ {NATURAL_SHARE:.0%}) with Observed NDVI to train on"
         )
-    years = sorted(set(rows.year.tolist()))
+    years = np.unique(rows.year).tolist()
     blocks = spatial_blocks(store.grid(), block_km)
     cell_folds = assign_folds(blocks.ravel(), n_folds, seed).reshape(blocks.shape)
     folds = cell_folds[rows.row, rows.col]
@@ -491,13 +527,6 @@ def train(
     report, held_out, predicted, holdout = evaluate(rows, folds, test_years, seed)
     report["cell_fraction"] = cell_fraction
     report["rows"] = len(rows.y)
-    if len(years) > 1:
-        report["leave_one_year_out"] = leave_one_year_out(rows, seed)
-    report["departure_skill"] = departure_skill(rows, folds, seed)
-    _log_departure_skill(report["departure_skill"])
-    land_cover = store.load("land_cover")
-    farm = land_cover["cover_class"] == COVER_CLASSES.index("farm")
-    report["run_size"] = run_size(land_cover["natural_share"], farm, blocks, years)
     store.save(
         "train/held_out",
         year=held_out.year,
@@ -509,6 +538,15 @@ def train(
         holdout=holdout,
     )
     store.save("train/blocks", blocks=blocks, folds=cell_folds)
+    del held_out, predicted, holdout
+
+    if len(years) > 1:
+        report["leave_one_year_out"] = leave_one_year_out(rows, seed)
+    report["departure_skill"] = departure_skill(rows, folds, seed)
+    _log_departure_skill(report["departure_skill"])
+    land_cover = store.load("land_cover")
+    farm = land_cover["cover_class"] == COVER_CLASSES.index("farm")
+    report["run_size"] = run_size(land_cover["natural_share"], farm, blocks, years)
 
     model_path.parent.mkdir(parents=True, exist_ok=True)
     logger.info("Fitting final model on all %d rows", len(rows.y))

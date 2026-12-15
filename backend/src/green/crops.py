@@ -29,14 +29,13 @@ def regional_rmse(
     error = (observed - predicted) ** 2
     blocks = np.broadcast_to(blocks, error.shape)
     keep = np.broadcast_to(mask, error.shape) & ~np.isnan(error)
-    result = {}
-    for block in np.unique(blocks[keep]):
-        sel = keep & (blocks == block)
-        result[int(block)] = {
-            "rmse": float(np.sqrt(error[sel].mean())),
-            "cells": int(sel.sum()),
-        }
-    return result
+    # Reduce only the selected rows, without scanning the full grid once per block.
+    ids, index, counts = np.unique(blocks[keep], return_inverse=True, return_counts=True)
+    sums = np.bincount(index, weights=error[keep])
+    return {
+        int(block): {"rmse": float(rmse), "cells": int(count)}
+        for block, rmse, count in zip(ids, np.sqrt(sums / counts), counts, strict=True)
+    }
 
 
 def worst_error(errors: dict[str, dict[int, dict]]) -> dict[int, dict]:
@@ -51,7 +50,6 @@ def worst_error(errors: dict[str, dict[int, dict]]) -> dict[int, dict]:
 
 def regional_map(errors: dict[int, dict], blocks: np.ndarray) -> np.ndarray:
     """Each cell's block RMSE from regional_rmse; empty where its block has none."""
-    result = np.full(blocks.shape, np.nan)
-    for block, error in errors.items():
-        result[blocks == block] = error["rmse"]
-    return result
+    ids, index = np.unique(blocks, return_inverse=True)
+    values = np.array([errors[b]["rmse"] if b in errors else np.nan for b in ids])
+    return values[index]
