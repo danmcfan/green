@@ -32,6 +32,10 @@ For the regional test, 200 km blocks are assigned to five groups with seed 0. We
 
 The initial screen used the 2012 observations of group 0 to choose among three tree configurations with 100, 300 and 500 rounds each. It used the earlier extracts. We retained the winning settings and refit after repairing coverage. The selected depth was 10, with learning rate 0.05, minimum child weight 100 and 85% sampling of rows and columns. The score above covers one held-out year. The production fit uses all six years, so residuals in the interactive atlas are in-sample differences.
 
+## How well do the gains hold up?
+
+The [six-year study](six-year-comparison.md) compares both estimators on the same corrected inputs. It also tests terrain, water conditions and a neural network. The maps here still use the 500-tree model.
+
 ## Reproduce the maps
 
 Use a dedicated store and output directory. [Set up Earth Engine](../running-the-pipeline.md) for the extract only. The weather lead-in year is automatic. From the repository root run these commands.

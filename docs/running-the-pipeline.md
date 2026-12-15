@@ -1,5 +1,7 @@
 # Running the pipeline
 
+The standard commands below use the CPU model from scikit-learn. To reproduce the live maps, follow the [published XGBoost training and tile recipe](research/atlas-xgboost.md#reproduce-the-maps). It uses a separate data directory, so the two runs can coexist.
+
 ## Without credentials
 
 This runs every step on a small region with synthetic data and writes PMTiles to `tiles/small/`:

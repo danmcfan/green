@@ -42,9 +42,9 @@ Select a point on **Observed NDVI** or **Predicted NDVI**, then choose the weath
 
 An [earlier experiment](docs/research/departure-skill.md) with the previous pipeline used 18.4 million monthly observations on natural land. It compared each July with the average July at the same place in the other five years. Across all twelve months, the model explained **about 12%** of the year-to-year variation. Most of what makes a particular year unusual remains unexplained.
 
-### Would more trees help?
+### Would a different model help?
 
-A [small capacity test](docs/research/model-capacity.md) held out 2013 and whole groups of places. On a fixed sample of 182,016 rows, tripling the tree limit reduced prediction error by **1.6%**. The current maps use the 500-tree model described above.
+In a [six-year experiment](docs/research/six-year-comparison.md), we combined XGBoost with a neural network and added terrain and water conditions. Compared with the live model, this blend cut error in unfamiliar regions by **9.2%** on a sample of locations and **10.5%** in five completed full-grid tests. The blend remains experimental. [See the individual scores](docs/research/six-year-scores.csv).
 
 ## Run locally
 
