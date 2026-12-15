@@ -223,3 +223,16 @@ def test_concurrency_limit_that_never_lifts_fails_with_when_the_quota_resets(sou
     source.ee.data.computePixels = compute_pixels
     with pytest.raises(gee.EarthEngineRestricted, match="first of the month"):
         source.soil(REGIONS["small"])
+
+
+def test_ndvi_preserves_a_real_zero_and_decodes_the_missing_sentinel(source, monkeypatch):
+    grid = REGIONS["small"]
+    data = np.zeros((24, *grid.shape), dtype=np.float32)
+    data[:2, 0, 0] = gee.NDVI_NODATA
+    monkeypatch.setattr(source, "_fetch", lambda *args: data)
+    ndvi, quality = source.ndvi(grid, 2013, "modis")
+    source.ee.Image.cat.return_value.toFloat.return_value.unmask.assert_called_once_with(
+        gee.NDVI_NODATA, False
+    )
+    assert np.isnan(ndvi[0, 0, 0]) and np.isnan(quality[0, 0, 0])
+    assert ndvi[0, 0, 1] == quality[0, 0, 1] == 0

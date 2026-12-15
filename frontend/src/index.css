@@ -660,6 +660,30 @@
   font: 14px/1.4 var(--font-sans);
   box-shadow: var(--float);
 }
+.maplibregl-map .weather-examples,
+.maplibregl-map .scenario {
+  display: block;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  pointer-events: auto;
+}
+.maplibregl-map .weather-examples {
+  color: var(--primary);
+  text-align: left;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.maplibregl-map .scenario small {
+  display: block;
+  margin-top: 5px;
+  font-size: 11px;
+}
 .maplibregl-map .maplibregl-popup-content small {
   color: var(--muted-foreground);
 }
@@ -674,6 +698,7 @@
   border-bottom-color: var(--paper);
 }
 .maplibregl-map .maplibregl-popup {
+  z-index: 3;
   pointer-events: none;
 }
 .maplibregl-map .maplibregl-popup-close-button {

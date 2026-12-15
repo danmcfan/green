@@ -103,6 +103,8 @@ class Throttle:
 MAX_PIXELS = 65535
 # A 4 km cell needs at least half of its fine pixels valid (docs/research §3).
 MIN_VALID_SHARE = 0.5
+# NPY carries no separate Earth Engine mask. Reserve an out-of-range value in both bands.
+NDVI_NODATA = -9999
 
 SOIL_ASSETS = {
     "bulk_density": ("OpenLandMap/SOL/SOL_BULKDENS-FINEEARTH_USDA-4A1H_M/v02", 10),  # kg/m³
@@ -324,8 +326,13 @@ class EarthEngineSource:
             bands.append(coarse.updateMask(enough).rename([f"ndvi_{month}", f"good_{month}"]))
         names = [f"{kind}_{m}" for m in range(1, 13) for kind in ("ndvi", "good")]
         values = self._fetch(
-            f"{satellite} NDVI {year}", ee.Image.cat(bands), grid, names, NDVI_CHUNK
+            f"{satellite} NDVI {year}",
+            ee.Image.cat(bands).toFloat().unmask(NDVI_NODATA, False),
+            grid,
+            names,
+            NDVI_CHUNK,
         )
+        values[values == NDVI_NODATA] = np.nan
         values = values.reshape(12, 2, *grid.shape)
         return values[:, 0], values[:, 1]
 

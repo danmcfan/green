@@ -57,10 +57,10 @@ export default function Method() {
             readings get more weight in training.
           </p>
           <p>
-            A decision tree groups similar conditions using questions like “Was
-            the month warmer than this?” Each new tree corrects the errors left
-            by the earlier trees. We add up the corrections to get Predicted
-            NDVI.
+            The model, XGBoost, asks questions such as “Was the month warmer
+            than this?” It builds 500 decision trees. Each tree learns from the
+            previous trees’ mistakes. Together they estimate how green natural
+            vegetation would be in those conditions.
           </p>
           <h2>04 · Subtract the prediction</h2>
           <p>
@@ -75,24 +75,37 @@ export default function Method() {
           </p>
           <h2>05 · Test on withheld data</h2>
           <p>
-            For the US map we held back 200 km blocks, whole years and then
-            both. Near farms we report the largest root mean squared error
-            (RMSE) across those tests for each block. Large misses count more in
-            RMSE.
+            We held back groups of 200 km blocks, then all of 2013, then both.
+            Near farms we report the largest root mean squared error (RMSE)
+            across those tests for each block. Large misses count more in RMSE.
           </p>
           <p>
-            Seasonal patterns are easier to learn than unusual years. In a
-            separate test on 18.4 million observations, the model explained
-            about 12% of the variation from a place’s usual month in unseen
-            years.
+            Compared with the previous release, error fell{" "}
+            <strong>22.8%</strong>
+            on 2.66 million qualifying readings in 2013. What if the model had
+            never seen those places either? Error fell <strong>17.6%</strong>,
+            from 0.0617 to 0.0509 NDVI across five groups of regions.
+          </p>
+          <p>
+            We changed the model and corrected the treatment of missing
+            readings. The comparison includes both changes and covers one test
+            year.
           </p>
           <a
-            href={REPO + "/blob/main/docs/research/departure-skill.md"}
+            href={REPO + "/blob/main/docs/research/atlas-xgboost.md"}
             target="_blank"
             rel="noreferrer"
           >
             Read the experiment <ArrowUpRight />
           </a>
+          <h2>What if the weather repeats?</h2>
+          <p>
+            Select a point on Observed or Predicted NDVI to compare the same
+            month in two years with contrasting precipitation. Each estimate
+            uses that year’s weather, including the preceding months. Other
+            conditions change too, so the difference cannot be attributed to
+            rain alone. These examples don’t predict next year’s weather.
+          </p>
           <h2>How the map loads</h2>
           <p>
             Python draws the maps ahead of time. Your browser reads tiles for

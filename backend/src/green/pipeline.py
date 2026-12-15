@@ -40,6 +40,13 @@ OVERLAP_YEARS = list(range(FIRST_VIIRS_YEAR, LAST_MODIS_YEAR + 1))
 CORRECTION_YEARS = "ndvi_correction_years"
 
 
+def _extract_source(source: Source, name: str) -> str:
+    # Before masks survived the NPY export, a missing reading could look like real NDVI.
+    if source.name == "gee" and name.split("/")[0] in {"ndvi", CORRECTION_YEARS, "ndvi_correction"}:
+        return "gee-ndvi-mask-v2"
+    return source.name
+
+
 def ndvi_correction(source: Source, store: Store, cover_class: np.ndarray) -> np.ndarray:
     """The VIIRS-to-MODIS correction, fitted once per region on every overlap year (ADR 0005).
 
@@ -47,13 +54,14 @@ def ndvi_correction(source: Source, store: Store, cover_class: np.ndarray) -> np
     for a place and month. A saved correction is reused only if it was fitted on the same
     years from the same source; otherwise, say after a synthetic run, it is fitted again.
     """
+    provenance = _extract_source(source, "ndvi_correction")
     if store.path("ndvi_correction").exists():
         saved = store.load("ndvi_correction")
         if (
             "years" in saved
             and list(saved["years"]) == OVERLAP_YEARS
             and "source" in saved
-            and str(saved["source"]) == source.name
+            and str(saved["source"]) == provenance
         ):
             return saved["coeffs"]
     grid = store.grid()
@@ -75,7 +83,7 @@ def ndvi_correction(source: Source, store: Store, cover_class: np.ndarray) -> np
         "ndvi_correction",
         coeffs=coeffs,
         years=np.array(OVERLAP_YEARS),
-        source=np.array(source.name),
+        source=np.array(provenance),
     )
     return coeffs
 
@@ -84,11 +92,12 @@ def _cached(
     store: Store, name: str, source: Source, fetch: Callable[[], dict], *keys: str
 ) -> dict[str, np.ndarray]:
     """Resume extraction without decompressing grids that the caller doesn't need."""
-    if store.from_source(name, source.name):
+    provenance = _extract_source(source, name)
+    if store.from_source(name, provenance):
         logger.info("Using saved %s", name)
         return store.load(name, *keys) if keys else {}
     arrays = fetch()
-    store.save(name, source=np.array(source.name), **arrays)
+    store.save(name, source=np.array(provenance), **arrays)
     return {key: arrays[key] for key in keys}
 
 
@@ -152,7 +161,11 @@ def clear(store: Store, only: list[str] | None = None) -> list[Path]:
 
 def predict(store: Store, model_path: Path) -> None:
     """Predicted NDVI over every cell, and the residual on natural cells, per year."""
-    model = joblib.load(model_path)
+    predict_with(store, joblib.load(model_path)["pipeline"].predict)
+
+
+def predict_with(store: Store, estimate: Callable[[np.ndarray], np.ndarray]) -> None:
+    """Apply a fitted estimator to finite monthly inputs in the training column order."""
     natural = natural_cells(store)
     land = land_cells(store)
     years = store.years("ndvi")
@@ -164,7 +177,7 @@ def predict(store: Store, model_path: Path) -> None:
             valid = ~np.isnan(inputs).any(axis=-1)
             if valid.any():
                 result = np.full(len(inputs), np.nan)
-                result[valid] = model["pipeline"].predict(inputs[valid])
+                result[valid] = estimate(inputs[valid])
                 predicted[month, land] = result
         observed = store.load(f"ndvi/{year}", "ndvi")["ndvi"]
         residual = np.where(natural, observed - predicted, np.nan)

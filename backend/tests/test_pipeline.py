@@ -386,3 +386,17 @@ def test_resumed_extract_only_reads_provenance(tmp_path, monkeypatch):
 
     monkeypatch.setattr(store, "load", unexpected_load)
     pipeline.extract(SyntheticSource(), store, [2010, 2011])
+
+
+def test_old_gee_masks_invalidate_only_satellite_caches(tmp_path):
+    class Source(SyntheticSource):
+        name = "gee"
+
+    store = Store(tmp_path)
+    store.save_grid(REGIONS["small"])
+    store.save("ndvi/2013", source=np.array("gee"), ndvi=np.array([0.0]))
+    store.save("soil", source=np.array("gee"), marker=np.array(42))
+    pipeline.extract(Source(), store, [2013])
+    assert store.from_source("ndvi/2013", "gee-ndvi-mask-v2")
+    assert store.load("soil")["marker"] == 42
+    assert store.load("ndvi/2013")["ndvi"].shape == (12, *store.grid().shape)

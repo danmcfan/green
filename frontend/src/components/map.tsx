@@ -5,7 +5,9 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url"
 import { useEffect, useRef, useState } from "react"
 import { useTheme } from "@/components/theme-provider"
 import { archiveFor, protocol } from "@/lib/archives"
-import type { LayerDefinition } from "@/lib/layers"
+import { type LayerDefinition, layerOf } from "@/lib/layers"
+import { type Catalog, tileUrl } from "@/lib/catalog"
+import { weatherExamples } from "@/lib/scenarios"
 import { type Region, regionOutline } from "@/lib/region"
 import { sample } from "@/lib/sample"
 
@@ -36,7 +38,13 @@ export default function MapView({
   url,
   layer,
   onLoaded,
+  catalog,
+  month,
+  site,
 }: {
+  catalog: Catalog | null
+  month: number | undefined
+  site: string
   url: string | null
   layer: LayerDefinition
   onLoaded: (url: string | null) => void
@@ -143,8 +151,10 @@ export default function MapView({
     if (!map || url === null) return
     const popup = new maplibregl.Popup({ offset: 0, maxWidth: "235px" })
     let request: AbortController | undefined
+    popup.on("close", () => request?.abort())
     function inspect({ lngLat }: maplibregl.MapMouseEvent) {
       if (!map || url === null) return
+      popup.remove()
       request?.abort()
       request = new AbortController()
       const { signal } = request
@@ -169,6 +179,75 @@ export default function MapView({
           const sign = value === low ? "≤" : value === high ? "≥" : "≈"
           const digits = high - low > 100 ? 0 : 2
           result.textContent = `${sign} ${value.toFixed(digits)} ${layer.units}`
+          if (
+            !catalog ||
+            month === undefined ||
+            !["observed_ndvi", "predicted_ndvi"].includes(layer.id)
+          )
+            return
+          const button = document.createElement("button")
+          const name = new Date(2000, month - 1, 1).toLocaleString("en-US", {
+            month: "long",
+          })
+          button.className = "weather-examples"
+          button.textContent = `What if ${name} were wetter?`
+          button.type = "button"
+          content.append(button)
+          const compare = async () => {
+            button.disabled = true
+            button.textContent = "Comparing past weather…"
+            try {
+              const examples = await weatherExamples(
+                catalog,
+                month,
+                async (id, date) => {
+                  signal.throwIfAborted()
+                  return sample(
+                    archiveFor(tileUrl(site, id, date)),
+                    layerOf(id),
+                    lng,
+                    lat,
+                    signal
+                  )
+                }
+              )
+              if (signal.aborted) return
+              if (!examples) {
+                button.textContent = "No contrasting weather here"
+                return
+              }
+              const panel = document.createElement("div")
+              panel.className = "scenario"
+              panel.setAttribute("role", "status")
+              const heading = document.createElement("strong")
+              heading.textContent = `${name} · What if weather repeats?`
+              panel.append(heading)
+              for (const item of [examples.drier, examples.wetter]) {
+                const row = document.createElement("div")
+                const rain = item.rain >= 300 ? "≥300" : item.rain
+                const value =
+                  item.value === 0
+                    ? "≤0"
+                    : item.value === 1
+                      ? "≥1"
+                      : item.value.toFixed(2)
+                row.textContent = `${item.year} · ${rain} mm → ${value} NDVI`
+                panel.append(row)
+              }
+              const note = document.createElement("small")
+              note.textContent =
+                "Estimated natural greenness under each year’s full weather pattern. Historical scenarios only."
+              panel.append(note)
+              button.replaceWith(panel)
+              popup.setLngLat(lngLat)
+            } catch {
+              if (signal.aborted) return
+              button.disabled = false
+              button.textContent = "Retry weather comparison"
+            }
+          }
+          button.addEventListener("click", () => void compare())
+          popup.setLngLat(lngLat)
         })
         .catch(() => {
           result.textContent = "Reading unavailable"
@@ -180,7 +259,7 @@ export default function MapView({
       request?.abort()
       popup.remove()
     }
-  }, [map, layer, url])
+  }, [map, layer, url, catalog, month, site])
 
   useEffect(() => {
     const element = container.current

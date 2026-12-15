@@ -30,9 +30,9 @@ export function guideFor(layer: LayerDefinition) {
     case "predicted_ndvi":
       return {
         title: "How green should it be?",
-        text: "We train decision trees on land with at least 75% natural cover. Each tree corrects earlier mistakes. Together they predict greenness from soil, weather and season.",
-        hint: "Choose NDVI residual to see where the prediction misses on natural land.",
-        source: "Gradient-boosted trees",
+        text: "On land with at least 75% natural cover, XGBoost learns from soil, weather and season. Its 500 trees each correct a little of the error left by earlier trees.",
+        hint: "Select a point to compare a drier and a wetter version of this month.",
+        source: "XGBoost · 500 trees",
       }
     case "ndvi_residual":
       return {
@@ -51,8 +51,8 @@ export function guideFor(layer: LayerDefinition) {
     case "crop_effect_error":
       return {
         title: "How big is the error?",
-        text: "We hid places, years, then both from the model. On natural land bordering farms, we measured the typical miss in each test. Each block shows the largest of those three errors.",
-        hint: "If the Crop effect is smaller than the local error, it’s hard to distinguish from a model mistake.",
+        text: "We held out places, then a year, then both. Each block shows the largest error on natural land next to farms. Darker red means more uncertainty.",
+        hint: "Error fell 22.8% in the 2013 test. A local Crop effect smaller than the error here is still hard to interpret.",
         source: "Held-out predictions · RMSE",
       }
     default:

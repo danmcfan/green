@@ -29,16 +29,22 @@ Press **Play** to follow the seasons. Select a point to read its approximate val
 ## How it works
 
 1. **Build the grid.** The [Python pipeline](backend/src/green/gee.py) uses Google Earth Engine to align [MODIS Terra](https://developers.google.com/earth-engine/datasets/catalog/MODIS_061_MOD13A1) observations, [Daymet](https://daymet.ornl.gov/) weather, [OpenLandMap](https://openlandmap.org/) soils and [NLCD](https://www.mrlc.gov/) land cover. The [grid](backend/src/green/grid.py) follows PRISM, with [US Census boundaries](backend/src/green/land.py) defining which cells count as land.
-2. **Learn from natural land.** [Gradient-boosted trees in scikit-learn](backend/src/green/train.py) predict NDVI from soil, weather and time of year. Training uses only cells with at least 75% natural cover. Tests hold out 200 km blocks, whole years, or both. The [error layer](backend/src/green/crops.py) shows each block's largest root mean squared error across those tests.
+2. **Learn from natural land.** [500 boosted trees in XGBoost](docs/research/atlas-xgboost.md) predict NDVI from soil, weather and time of year. Training uses only cells with at least 75% natural cover. Tests hold out 200 km blocks, whole years, or both. The [error layer](backend/src/green/crops.py) shows each block's largest root mean squared error across those tests.
 3. **Fit the map on GitHub Pages.** Switching to [8-bit palette PNGs](backend/src/green/tiles.py) cut six years of tiles from 1.10 GB to [571 MB](https://github.com/danmcfan/green/releases/tag/tiles-2026-10). [React and MapLibre](frontend/src/components/map.tsx) read only the tiles in view from static PMTiles archives. The Python renderer and TypeScript legend share [one set of colors and units](layers.json).
+
+### How accurate are the new maps?
+
+On **2,657,394** qualifying observations from 2013, the new model reduced national root mean squared error **22.8%** compared with the earlier release, from 0.0594 to 0.0459 NDVI. When we also excluded entire regions from training, mean error fell **17.6%**. Both models were scored on the same readings. The new pipeline also fixed missing satellite observations that previously appeared as numbers. The improvement includes both changes. [See the regional tests and the training recipe](docs/research/atlas-xgboost.md).
+
+Select a point on **Observed NDVI** or **Predicted NDVI**, then choose the weather comparison. It shows how green natural vegetation might be if a drier or wetter version of that month recurred. It uses each historical year's entire weather pattern. It cannot forecast next year's rainfall or isolate the effect of precipitation.
 
 ### Can the model spot an unusually green July?
 
-A [separate experiment](docs/research/departure-skill.md) used 18.4 million monthly observations on natural land. It compared each July with the average July at the same place in the other five years. Across all twelve months, the model explained **about 12%** of the year-to-year variation. Most of what makes a particular year unusual remains unexplained.
+An [earlier experiment](docs/research/departure-skill.md) with the previous pipeline used 18.4 million monthly observations on natural land. It compared each July with the average July at the same place in the other five years. Across all twelve months, the model explained **about 12%** of the year-to-year variation. Most of what makes a particular year unusual remains unexplained.
 
 ### Would more trees help?
 
-A [small capacity test](docs/research/model-capacity.md) held out 2013 and whole groups of places. On a fixed sample of 182,016 rows, tripling the tree limit reduced prediction error by **1.6%**. The published maps still use the 100-tree model.
+A [small capacity test](docs/research/model-capacity.md) held out 2013 and whole groups of places. On a fixed sample of 182,016 rows, tripling the tree limit reduced prediction error by **1.6%**. The current maps use the 500-tree model described above.
 
 ## Run locally
 

@@ -79,7 +79,14 @@ export default function App() {
         <Guide layer={layer} catalog={catalog} setLayer={setLayerId} />
         <section className="map-stage" aria-label="Vegetation map">
           <Suspense>
-            <MapView url={url} onLoaded={setLoaded} layer={layer} />
+            <MapView
+              url={url}
+              onLoaded={setLoaded}
+              layer={layer}
+              catalog={catalog}
+              month={picked?.month}
+              site={SITE}
+            />
           </Suspense>
           {empty ? (
             <div role="status" className="notice">
