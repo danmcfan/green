@@ -108,7 +108,7 @@ def network(width):
     )
 
 
-def neural(x, y, w, test):
+def neural(x, y, w, test, *, save=False):
     import torch
 
     torch.manual_seed(42)
@@ -134,6 +134,16 @@ def neural(x, y, w, test):
             opt.step()
         schedule.step()
     net.eval()
+    if save:
+        weights = {k: v.cpu().numpy() for k, v in net.state_dict().items()}
+        np.savez(
+            "network.npz",
+            mu=mu.cpu().numpy(),
+            sd=sd.cpu().numpy(),
+            ym=ym.cpu().numpy(),
+            ys=ys.cpu().numpy(),
+            **weights,
+        )
     with torch.inference_mode():
         t = torch.as_tensor(test, device="cuda")
         return (
@@ -141,6 +151,28 @@ def neural(x, y, w, test):
             .cpu()
             .numpy()
         )
+
+
+def load_network(path):
+    """Evaluate the saved linear layers and SiLU activations without a GPU runtime."""
+    with np.load(path, allow_pickle=False) as arrays:
+        state = dict(arrays)
+
+    def predict(x):
+        out = np.empty(len(x), dtype=np.float32)
+        for start in range(0, len(x), 32768):
+            batch = slice(start, start + 32768)
+            value = (x[batch] - state["mu"]) / state["sd"]
+            for index in (0, 3, 6, 8):
+                value = value @ state[f"{index}.weight"].T + state[f"{index}.bias"]
+                if index != 8:
+                    # SiLU(x) = x * sigmoid(x). Large negative inputs saturate at zero.
+                    with np.errstate(over="ignore"):
+                        value /= 1 + np.exp(-value)
+            out[batch] = value[:, 0] * state["ys"] + state["ym"]
+        return out
+
+    return predict
 
 
 def evaluate(data, year, mode, choice=None):

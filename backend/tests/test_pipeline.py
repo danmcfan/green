@@ -84,6 +84,30 @@ def test_crop_effect_only_on_farm_land_with_regional_error(run):
         assert by_block and all(e["rmse"] > 0 for e in by_block.values())
 
 
+def test_predict_with_extra_inputs_keeps_missing_cells_blank(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    land = np.array([[True, False, True, True]])
+    monkeypatch.setattr(pipeline, "land_cells", lambda _: land)
+    monkeypatch.setattr(pipeline, "natural_cells", lambda _: land)
+    store.save("ndvi/2013", ndvi=np.full((12, 1, 4), 0.75))
+
+    def inputs(source, cells):
+        assert source is store
+        np.testing.assert_array_equal(cells, land)
+        row = [[1, 0.5], [1, np.nan], [1, np.inf]]
+        yield 2013, np.tile(row, (12, 1, 1))
+
+    def estimate(x):
+        assert x.shape == (1, 2)
+        return x[:, 1]
+
+    pipeline.predict_with(store, estimate, inputs_for_years=inputs)
+    values = store.load("predict/2013")
+    for name, expected in [("predicted", 0.5), ("residual", 0.25)]:
+        np.testing.assert_equal(values[name][:, 0, 0], np.full(12, expected))
+        assert np.isnan(values[name][:, 0, 1:]).all()
+
+
 def test_publish_keeps_a_new_release_draft_until_every_file_is_uploaded(tmp_path, monkeypatch):
     from green import pipeline
 

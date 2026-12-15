@@ -164,17 +164,22 @@ def predict(store: Store, model_path: Path) -> None:
     predict_with(store, joblib.load(model_path)["pipeline"].predict)
 
 
-def predict_with(store: Store, estimate: Callable[[np.ndarray], np.ndarray]) -> None:
-    """Apply a fitted estimator to finite monthly inputs in the training column order."""
+def predict_with(
+    store: Store,
+    estimate: Callable[[np.ndarray], np.ndarray],
+    *,
+    inputs_for_years: Callable[[Store, np.ndarray], Iterator[tuple[int, np.ndarray]]] = year_inputs,
+) -> None:
+    """Apply an estimator to finite monthly inputs, ordered as they were during fitting."""
     natural = natural_cells(store)
     land = land_cells(store)
     years = store.years("ndvi")
     progress = Progress("Predicting years", len(years), interval=0)
-    for year, x in year_inputs(store, land):
+    for year, x in inputs_for_years(store, land):
         predicted = np.full((12, *land.shape), np.nan)
         # Bound the scaler and prediction buffers to one month.
         for month, inputs in enumerate(x):
-            valid = ~np.isnan(inputs).any(axis=-1)
+            valid = np.isfinite(inputs).all(axis=-1)
             if valid.any():
                 result = np.full(len(inputs), np.nan)
                 result[valid] = estimate(inputs[valid])

@@ -1,6 +1,6 @@
 # Predicting natural greenness with XGBoost
 
-The [atlas release](https://github.com/danmcfan/green/releases/tag/tiles-2026-12-xgb) uses 500 boosted trees. It covers the same 4 km cells and 72 months as the previous release. The website serves raster tiles. The Python pipeline makes the predictions before publication.
+The [XGBoost release](https://github.com/danmcfan/green/releases/tag/tiles-2026-12-xgb) uses 500 boosted trees. It covers the same 4 km cells and 72 months as the previous release. The website serves raster tiles. The Python pipeline makes the predictions before publication.
 
 ## Which readings count?
 
@@ -34,7 +34,7 @@ The initial screen used the 2012 observations of group 0 to choose among three t
 
 ## How well do the gains hold up?
 
-The [six-year study](six-year-comparison.md) compares both estimators on the same corrected inputs. It also tests terrain, water conditions and a neural network. The maps here still use the 500-tree model.
+The [six-year study](six-year-comparison.md) compares both estimators on the same corrected inputs. It also tests terrain, water conditions and a neural network. The [current atlas](https://green.dannyobrien.dev/) uses the blend evaluated in that study. This document describes the previous release.
 
 ## Reproduce the maps
 

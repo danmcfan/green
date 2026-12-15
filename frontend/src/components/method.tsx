@@ -27,7 +27,7 @@ export default function Method() {
               From orbit to a prediction
             </SheetTitle>
             <SheetDescription>
-              What can soil and weather tell us about the greenness of a place?
+              How green would this place be under natural vegetation?
             </SheetDescription>
           </SheetHeader>
           <h2>01 · Measure reflected light</h2>
@@ -43,12 +43,17 @@ export default function Method() {
             inside a 4 km cell. If fewer than half the pixels are valid, the
             cell stays blank.
           </p>
-          <h2>02 · Match soil and weather</h2>
+          <h2>02 · Match the growing conditions</h2>
           <p>
-            We align 12 OpenLandMap soil layers and seven Daymet weather layers
-            to that grid. The model also gets recent rain, temperature and vapor
-            pressure, plus two numbers that put December next to January on a
-            seasonal cycle.
+            Two places can get the same July rainfall but start the month with
+            very different amounts of water in the soil. A dry spring can leave
+            a mark even after the rain returns.
+          </p>
+          <p>
+            Each cell gets 31 inputs. We combine OpenLandMap soils and Daymet
+            weather with recent conditions, the time of year, elevation and
+            terrain variation from USGS, and four TerraClimate estimates of
+            water supply, drought and atmospheric demand.
           </p>
           <h2>03 · Learn from natural land</h2>
           <p>
@@ -57,10 +62,11 @@ export default function Method() {
             readings get more weight in training.
           </p>
           <p>
-            The model, XGBoost, asks questions such as “Was the month warmer
-            than this?” It builds 500 decision trees. Each tree learns from the
-            previous trees’ mistakes. Together they estimate how green natural
-            vegetation would be in those conditions.
+            We trained two models on 16.1 million monthly readings. XGBoost
+            builds 500 decision trees, each learning from earlier mistakes. A
+            neural network learns how the inputs interact through three hidden
+            layers. We give their estimates equal weight. If one predicts 0.52
+            and the other 0.60, the map shows 0.56.
           </p>
           <h2>04 · Subtract the prediction</h2>
           <p>
@@ -75,24 +81,25 @@ export default function Method() {
           </p>
           <h2>05 · Test on withheld data</h2>
           <p>
-            We held back groups of 200 km blocks, then all of 2013, then both.
-            Near farms we report the largest root mean squared error (RMSE)
-            across those tests for each block. Large misses count more in RMSE.
+            We hid one year and a group of 200 km blocks, then tested places
+            inside those blocks in the hidden year. We repeated this for all six
+            years. Compared with the previous XGBoost model, the blend reduced
+            average error by <strong>10.3%</strong> and by{" "}
+            <strong>11.3%</strong> on natural land next to farms.
           </p>
           <p>
-            Compared with the previous release, error fell{" "}
-            <strong>22.8%</strong>
-            on 2.66 million qualifying readings in 2013. What if the model had
-            never seen those places either? Error fell <strong>17.6%</strong>,
-            from 0.0617 to 0.0509 NDVI across five groups of regions.
-          </p>
-          <p>
-            We changed the model and corrected the treatment of missing
-            readings. The comparison includes both changes and covers one test
+            We then tested both models on 2.77 million readings from 2014, a
+            year beyond the maps. Error fell <strong>10.5%</strong>, from 0.0449
+            to 0.0401 NDVI. We used the weather that actually occurred that
             year.
           </p>
+          <p>
+            The error layer shows the largest root mean squared error (RMSE)
+            next to farms in each block across three tests. We withheld places,
+            a year, or both. RMSE gives extra weight to big misses.
+          </p>
           <a
-            href={REPO + "/blob/main/docs/research/atlas-xgboost.md"}
+            href={REPO + "/blob/main/docs/research/six-year-comparison.md"}
             target="_blank"
             rel="noreferrer"
           >

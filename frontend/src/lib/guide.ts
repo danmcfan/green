@@ -23,16 +23,16 @@ export function guideFor(layer: LayerDefinition) {
     case "observed_ndvi":
       return {
         title: "How green is the land?",
-        text: "A satellite measures light reflected by plants. We use that signal to map greenness (NDVI) every month, then ask how much soil and weather can explain.",
+        text: "A satellite measures light reflected by plants. We use that signal to map greenness (NDVI) every month, then ask how much soil, terrain and weather can explain.",
         hint: "Select a point to read its value, or press play to watch spring move north.",
         source: "MODIS Terra",
       }
     case "predicted_ndvi":
       return {
         title: "How green should it be?",
-        text: "On land with at least 75% natural cover, XGBoost learns from soil, weather and season. Its 500 trees each correct a little of the error left by earlier trees.",
+        text: "A neural network and 500 decision trees each estimate how green natural vegetation would be here. They use the same soil, terrain and weather data. The map averages their answers.",
         hint: "Select a point to compare a drier and a wetter version of this month.",
-        source: "XGBoost · 500 trees",
+        source: "XGBoost + neural network",
       }
     case "ndvi_residual":
       return {
@@ -52,7 +52,7 @@ export function guideFor(layer: LayerDefinition) {
       return {
         title: "How big is the error?",
         text: "We held out places, then a year, then both. Each block shows the largest error on natural land next to farms. Darker red means more uncertainty.",
-        hint: "Error fell 22.8% in the 2013 test. A local Crop effect smaller than the error here is still hard to interpret.",
+        hint: "Across six tests in unfamiliar regions and years, the blend cut error by 10.3%. A small local difference can still be hard to interpret.",
         source: "Held-out predictions · RMSE",
       }
     default:
